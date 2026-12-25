@@ -464,8 +464,8 @@ pub fn run() {
 
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
                 .title("手环 · PC")
-                .inner_size(460.0, 900.0)
-                .min_inner_size(420.0, 760.0)
+                .inner_size(420.0, 810.0)
+                .min_inner_size(420.0, 810.0)
                 .resizable(true)
                 .center()
                 .build()?;
