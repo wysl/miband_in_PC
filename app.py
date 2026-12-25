@@ -6,7 +6,7 @@
   python app.py --port 8800     # 换端口
 
 设计:
-  - 后端复用 spp_band.py（经典蓝牙 SPP 连接/鉴权/读取/实时心率）
+  - 后端复用 spp_band.py（经典蓝牙 SPP 连接/鉴权/读取/实时心率/查找手环）
   - 前端是 web/index.html + app.css + app.js；GET /api/events 用 SSE 推送状态，POST /api/* 触发操作
   - 手环会话跑在后台线程的 asyncio event loop 中；HTTP 线程通过 run_coroutine_threadsafe 提交任务
 """
@@ -14,30 +14,36 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
+import io
 import json
 import logging
 import mimetypes
 import os
 import pathlib
 import queue as queuelib
+import re
 import subprocess
 import sys
 import threading
 import time
-import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 SOURCE_ROOT = pathlib.Path(__file__).resolve().parent
 if getattr(sys, "frozen", False):
     BUNDLE_ROOT = pathlib.Path(getattr(sys, "_MEIPASS", SOURCE_ROOT))
-    ROOT = pathlib.Path(os.environ.get("MIBAND_DATA_DIR") or (pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "MiBandPC"))
+    ROOT = pathlib.Path(
+        os.environ.get("MIBAND_DATA_DIR")
+        or (pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "MiBandPC")
+    )
     WEB = BUNDLE_ROOT / "web"
 else:
     ROOT = SOURCE_ROOT
     WEB = ROOT / "web"
 STATE = ROOT / "state"
-sys.path.insert(0, str(ROOT))
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from band import DEFAULT_ADDR  # noqa: E402
 import spp_band  # noqa: E402
@@ -45,6 +51,123 @@ import health as health_mod  # noqa: E402
 from spp_band import cmd_realtime, parse_realtime, open_session  # noqa: E402
 
 BAND_LOGGER = logging.getLogger("band")
+MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:\-]?){5}[0-9A-Fa-f]{2}$")
+
+DEFAULT_SETTINGS = {
+    "stepGoal": 8000,
+    "autoSyncTime": True,
+    "autoReconnect": False,
+    "hrAlertMax": 0,
+}
+
+
+def _normalize_mac(raw: str) -> str:
+    clean = raw.strip().replace("-", "").replace(":", "").upper()
+    if len(clean) == 12 and all(c in "0123456789ABCDEF" for c in clean):
+        return ":".join(clean[i:i + 2] for i in range(0, 12, 2))
+    return raw.strip().upper()
+
+
+def _read_config() -> dict:
+    p = ROOT / "config.json"
+    try:
+        if p.exists():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _write_config(cfg: dict):
+    ROOT.mkdir(parents=True, exist_ok=True)
+    (ROOT / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _read_settings() -> dict:
+    out = dict(DEFAULT_SETTINGS)
+    p = STATE / "settings.json"
+    try:
+        if p.exists():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for k in DEFAULT_SETTINGS:
+                    if k in data:
+                        out[k] = data[k]
+    except Exception:
+        pass
+    try:
+        out["stepGoal"] = max(1000, min(100000, int(out["stepGoal"])))
+    except Exception:
+        out["stepGoal"] = 8000
+    try:
+        out["hrAlertMax"] = max(0, min(220, int(out["hrAlertMax"])))
+    except Exception:
+        out["hrAlertMax"] = 0
+    out["autoSyncTime"] = bool(out["autoSyncTime"])
+    out["autoReconnect"] = bool(out["autoReconnect"])
+    return out
+
+
+def _write_settings(settings: dict):
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "settings.json").write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _read_key_meta() -> dict:
+    """只返回脱敏后的密钥状态与设备元信息，绝不向前端暴露明文 auth key。"""
+    meta = {"hasKey": False, "keyPreview": "", "hasPhoneId": False, "name": "", "mac": "", "model": ""}
+    p = STATE / "band_key.json"
+    try:
+        if p.exists():
+            recs = json.loads(p.read_text(encoding="utf-8"))
+            rec = next((r for r in recs if isinstance(r, dict) and r.get("key") and str(r.get("model", "")).startswith("miwear")), None)
+            if rec is None and recs:
+                rec = next((r for r in recs if isinstance(r, dict) and r.get("key")), None)
+            if rec:
+                k = str(rec.get("key") or "").strip()
+                meta["hasKey"] = len(k) == 32
+                meta["keyPreview"] = f"{k[:4]}••••{k[-4:]}" if len(k) >= 8 else ""
+                meta["hasPhoneId"] = bool(str(rec.get("phone_id") or "").strip())
+                meta["name"] = str(rec.get("name") or "")
+                meta["mac"] = str(rec.get("mac") or "")
+                meta["model"] = str(rec.get("model") or "")
+    except Exception:
+        pass
+    return meta
+
+
+def resolve_band_address() -> str:
+    env = os.environ.get("MIBAND_ADDR", "").strip()
+    if env and env.upper() != "AA:BB:CC:DD:EE:FF":
+        return _normalize_mac(env)
+    cfg_addr = str(_read_config().get("address") or "").strip()
+    if cfg_addr and cfg_addr.upper() != "AA:BB:CC:DD:EE:FF":
+        return _normalize_mac(cfg_addr)
+    key_mac = _read_key_meta().get("mac", "").strip()
+    if key_mac and key_mac.upper() != "AA:BB:CC:DD:EE:FF":
+        return _normalize_mac(key_mac)
+    if DEFAULT_ADDR and DEFAULT_ADDR.upper() != "AA:BB:CC:DD:EE:FF":
+        return _normalize_mac(DEFAULT_ADDR)
+    return ""
+
+
+def _normalize_hr_history(raw) -> list[dict]:
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if isinstance(item, dict) and item.get("v") is not None:
+            try:
+                v = int(item["v"])
+                if v > 10:
+                    out.append({"t": str(item.get("t") or ""), "v": v})
+            except Exception:
+                pass
+        elif isinstance(item, (int, float)) and item > 10:
+            out.append({"t": "", "v": int(item)})
+    return out[-60:]
 
 
 class Service:
@@ -54,9 +177,15 @@ class Service:
         self.thread: threading.Thread | None = None
         self.ready = threading.Event()
         self.session = None
-        self.stream_task = None
+        self.stream_task: asyncio.Task | None = None
+        self.battery_task: asyncio.Task | None = None
+        self.reconnect_task: asyncio.Task | None = None
+        self._manual_disconnect = False
+        self._last_cache_save = 0.0
         self.subscribers: set = set()
+        self._cached_payload: bytes = b"{}"
         self.state = self._initial_state()
+        self._cached_payload = self._encode_state()
         BAND_LOGGER.setLevel(logging.INFO)
         handler = _StateLogHandler(self)
         handler.setLevel(logging.INFO)
@@ -65,17 +194,21 @@ class Service:
     # ------------------------------------------------------------ state
     @staticmethod
     def _initial_state() -> dict:
+        settings = _read_settings()
+        key_meta = _read_key_meta()
+        addr = resolve_band_address()
         st = {
             "connected": False,
             "busy": False,
             "busyLabel": "",
             "streaming": False,
+            "reconnecting": False,
             "device": {
-                "name": "Xiaomi Smart Band 11",
+                "name": key_meta.get("name") or "Xiaomi Smart Band",
                 "model": "—",
                 "firmware": "—",
                 "serial": "—",
-                "address": "",
+                "address": addr,
                 "battery": 0,
                 "batteryState": 0,
             },
@@ -84,30 +217,58 @@ class Service:
             "lastSync": "--:--",
             "source": "cache",
             "timeSynced": False,
+            "settings": settings,
+            "config": {
+                "address": addr,
+                "hasKey": key_meta["hasKey"],
+                "keyPreview": key_meta["keyPreview"],
+                "hasPhoneId": key_meta["hasPhoneId"],
+            },
             "log": [],
         }
-        # 尽量从上一次真实运行保存的结果里恢复实时数据
+        # 从上一次真实运行保存的缓存中恢复设备信息与实时测量值
         try:
             p = STATE / "last_info.json"
             if p.exists():
                 data = json.loads(p.read_text(encoding="utf-8"))
-                rt = data.get("realtime") if isinstance(data, dict) else None
-                if isinstance(rt, list):
-                    last = {}
-                    hist = []
-                    for s in rt:
-                        if not isinstance(s, dict):
-                            continue
-                        for k in ("steps", "calories", "standingHours"):
-                            if s.get(k) is not None:
-                                last[k] = s[k]
-                        hr = s.get("heartRate")
-                        if hr and hr > 10:
-                            last["heartRate"] = hr
-                            hist.append(hr)
-                    st["realtime"].update(last)
-                    if hist:
-                        st["hrHistory"] = hist[-24:]
+                if isinstance(data, dict):
+                    info_dev = (data.get("info") or {}).get("device") if isinstance(data.get("info"), dict) else None
+                    dev = data.get("device") if isinstance(data.get("device"), dict) else info_dev
+                    if isinstance(dev, dict):
+                        for k in ("name", "model", "firmware", "serial", "battery", "batteryState"):
+                            if dev.get(k) not in (None, "", "—"):
+                                st["device"][k] = dev[k]
+                    info_batt = (data.get("info") or {}).get("battery") if isinstance(data.get("info"), dict) else None
+                    if isinstance(info_batt, dict):
+                        if info_batt.get("level") is not None:
+                            st["device"]["battery"] = info_batt["level"]
+                        if info_batt.get("state") is not None:
+                            st["device"]["batteryState"] = info_batt["state"]
+                    if data.get("lastSync"):
+                        st["lastSync"] = str(data["lastSync"])
+                    rt = data.get("realtime")
+                    if isinstance(rt, dict):
+                        for k in ("steps", "calories", "standingHours", "heartRate", "hrTime", "restingHr"):
+                            if rt.get(k) is not None:
+                                st["realtime"][k] = rt[k]
+                    elif isinstance(rt, list):
+                        last = {}
+                        hist = []
+                        for s in rt:
+                            if not isinstance(s, dict):
+                                continue
+                            for k in ("steps", "calories", "standingHours"):
+                                if s.get(k) is not None:
+                                    last[k] = s[k]
+                            hr = s.get("heartRate")
+                            if hr and hr > 10:
+                                last["heartRate"] = hr
+                                hist.append({"t": "", "v": int(hr)})
+                        st["realtime"].update(last)
+                        if hist:
+                            st["hrHistory"] = hist[-60:]
+                    if data.get("hrHistory"):
+                        st["hrHistory"] = _normalize_hr_history(data["hrHistory"])
         except Exception:
             pass
         try:
@@ -115,19 +276,47 @@ class Service:
             if st["health"].get("sleep"):
                 st["sleep"] = st["health"]["sleep"]
             today = st["health"].get("today") or {}
-            if today.get("steps"):
+            if today.get("steps") and today["steps"] > (st["realtime"].get("steps") or 0):
                 st["realtime"]["steps"] = today["steps"]
-            if today.get("activeCalories") is not None:
+            if today.get("activeCalories") is not None and (st["realtime"].get("calories") or 0) == 0:
                 st["realtime"]["calories"] = today["activeCalories"]
             if today.get("standHours") is not None:
                 st["realtime"]["standingHours"] = today["standHours"]
+            if today.get("hrResting"):
+                st["realtime"]["restingHr"] = today["hrResting"]
         except Exception:
-            st["health"] = {"sleep": None, "daily": {}, "today": None, "hourly": {}}
+            st["health"] = {"sleep": None, "sleepHistory": [], "daily": {}, "today": None, "hourly": {}}
         return st
 
-    def snapshot(self) -> dict:
+    def _persist_cache(self, force: bool = False):
+        now = time.monotonic()
+        if not force and (now - self._last_cache_save) < 30.0:
+            return
+        self._last_cache_save = now
+        try:
+            STATE.mkdir(parents=True, exist_ok=True)
+            with self.lock:
+                payload = {
+                    "device": dict(self.state["device"]),
+                    "realtime": dict(self.state["realtime"]),
+                    "hrHistory": list(self.state.get("hrHistory") or [])[-60:],
+                    "lastSync": self.state.get("lastSync"),
+                    "savedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            (STATE / "last_info.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _encode_state(self) -> bytes:
         with self.lock:
-            return json.loads(json.dumps(self.state, ensure_ascii=False))
+            return json.dumps(self.state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def snapshot_bytes(self) -> bytes:
+        with self.lock:
+            return self._cached_payload
+
+    def snapshot(self) -> dict:
+        return json.loads(self.snapshot_bytes().decode("utf-8"))
 
     def patch(self, **kw):
         with self.lock:
@@ -154,19 +343,19 @@ class Service:
 
     # ------------------------------------------------------------ SSE pub/sub
     def _broadcast(self):
-        """把最新状态推给所有 SSE 订阅者（队列满时丢弃旧快照，不阻塞业务线程）。"""
-        subs = list(self.subscribers)
-        if not subs:
-            return
+        """把最新状态序列化一次后推给所有 SSE 订阅者（队列满时丢弃旧快照，不阻塞业务线程）。"""
         try:
-            snap = self.snapshot()
+            payload = self._encode_state()
         except Exception:
             return
+        with self.lock:
+            self._cached_payload = payload
+            subs = list(self.subscribers)
         for q in subs:
             try:
                 while q.full():
                     q.get_nowait()
-                q.put_nowait(snap)
+                q.put_nowait(payload)
             except Exception:
                 pass
 
@@ -174,8 +363,9 @@ class Service:
         q: queuelib.Queue = queuelib.Queue(maxsize=8)
         with self.lock:
             self.subscribers.add(q)
+            payload = self._cached_payload
         try:
-            q.put_nowait(self.snapshot())
+            q.put_nowait(payload)
         except Exception:
             pass
         return q
@@ -186,7 +376,8 @@ class Service:
 
     # ------------------------------------------------------------ worker
     def start(self):
-        self.add_log("UI 服务已启动")
+        last_sync = self.state.get("lastSync") or "--:--"
+        self.add_log(f"UI 服务已启动，已载入本地缓存（最近同步 {last_sync}）")
         self.thread = threading.Thread(target=self._thread_main, name="band-loop", daemon=True)
         self.thread.start()
         self.ready.wait(5)
@@ -202,75 +393,315 @@ class Service:
             raise RuntimeError("worker loop not ready")
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
 
+    # ------------------------------------------------------------ settings & config
+    def update_settings(self, data: dict) -> dict:
+        with self.lock:
+            cur = dict(self.state.get("settings") or DEFAULT_SETTINGS)
+        if "stepGoal" in data:
+            cur["stepGoal"] = max(1000, min(100000, int(data["stepGoal"])))
+        if "autoSyncTime" in data:
+            cur["autoSyncTime"] = bool(data["autoSyncTime"])
+        if "autoReconnect" in data:
+            cur["autoReconnect"] = bool(data["autoReconnect"])
+        if "hrAlertMax" in data:
+            cur["hrAlertMax"] = max(0, min(220, int(data["hrAlertMax"])))
+        _write_settings(cur)
+        self.patch(settings=cur)
+        self.add_log(
+            f"已保存设置：步数目标 {cur['stepGoal']}，自动对时={'开' if cur['autoSyncTime'] else '关'}，"
+            f"断线自动重连={'开' if cur['autoReconnect'] else '关'}，"
+            f"高心率提醒={cur['hrAlertMax'] or '关'}",
+            "ok",
+        )
+        return cur
+
+    def update_config(self, data: dict) -> dict:
+        addr = str(data.get("address") or "").strip()
+        if addr:
+            if not MAC_RE.match(addr):
+                raise ValueError("蓝牙 MAC 地址格式不正确（示例：AA:BB:CC:DD:EE:FF）")
+            addr = _normalize_mac(addr)
+            cfg = _read_config()
+            cfg["address"] = addr
+            _write_config(cfg)
+
+        auth_key = str(data.get("authKey") or "").strip().lower().removeprefix("0x")
+        phone_id = str(data.get("phoneId") or "").strip()
+        dev_name = str(data.get("name") or "").strip()
+        if auth_key or phone_id or dev_name:
+            if auth_key and (len(auth_key) != 32 or not all(c in "0123456789abcdef" for c in auth_key)):
+                raise ValueError("Auth Key 必须是 32 位十六进制字符串")
+            STATE.mkdir(parents=True, exist_ok=True)
+            kp = STATE / "band_key.json"
+            recs = []
+            try:
+                if kp.exists():
+                    recs = json.loads(kp.read_text(encoding="utf-8"))
+                    if not isinstance(recs, list):
+                        recs = []
+            except Exception:
+                recs = []
+            target = next((r for r in recs if isinstance(r, dict) and str(r.get("model", "")).startswith("miwear")), None)
+            if target is None:
+                target = {"name": dev_name or "Xiaomi Smart Band", "model": "miwear.watch.band"}
+                recs.insert(0, target)
+            if addr:
+                target["mac"] = addr
+            if auth_key:
+                target["key"] = auth_key
+            if phone_id:
+                target["phone_id"] = phone_id
+            if dev_name:
+                target["name"] = dev_name
+            kp.write_text(json.dumps(recs, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        new_addr = resolve_band_address()
+        km = _read_key_meta()
+        new_cfg = {
+            "address": new_addr,
+            "hasKey": km["hasKey"],
+            "keyPreview": km["keyPreview"],
+            "hasPhoneId": km["hasPhoneId"],
+        }
+        self.patch_device(address=new_addr, name=km["name"] or self.state["device"]["name"])
+        self.patch(config=new_cfg)
+        self.add_log(f"设备配置已更新：MAC={new_addr or '未设置'}，密钥={'已配置' if km['hasKey'] else '未配置'}", "ok")
+        return new_cfg
+
+    async def _scan_ble(self, seconds: float = 5.0) -> list[dict]:
+        from bleak import BleakScanner
+        found = await BleakScanner.discover(timeout=max(2.0, min(12.0, seconds)), return_adv=True)
+        rows = []
+        for addr, (dev, adv) in found.items():
+            name = (dev.name or "").strip()
+            rssi = getattr(adv, "rssi", None)
+            is_xiaomi = bool(
+                any(k in name.lower() for k in ("xiaomi", "mi band", "smart band", "redmi"))
+                or (0x038F in (getattr(adv, "manufacturer_data", None) or {}))
+            )
+            rows.append({
+                "address": _normalize_mac(addr),
+                "name": name or "(未命名设备)",
+                "rssi": rssi if rssi is not None else -99,
+                "isXiaomi": is_xiaomi,
+            })
+        rows.sort(key=lambda r: (0 if r["isXiaomi"] else 1, -(r["rssi"] or -99)))
+        return rows[:30]
+
+    def scan_ble_sync(self, seconds: float = 5.0) -> list[dict]:
+        fut = self.submit(self._scan_ble(seconds))
+        return fut.result(timeout=seconds + 8.0)
+
     # ------------------------------------------------------------ actions (run on worker loop)
+    def _cancel_reconnect_task(self):
+        t = self.reconnect_task
+        self.reconnect_task = None
+        if t is not None and not t.done():
+            t.cancel()
+        if self.state.get("reconnecting"):
+            self.patch(reconnecting=False)
+
+    def _on_band_disconnect(self, band):
+        """由 SppBand._read_loop 意外退出时触发（即使实时流已停止也能立刻感知断连）。"""
+        if self.loop is None:
+            return
+        self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self._handle_unexpected_disconnect(band)))
+
+    async def _handle_unexpected_disconnect(self, band):
+        sess = self.session
+        if sess is None or sess.band is not band:
+            return
+        self.session = None
+        for task_attr in ("stream_task", "battery_task"):
+            t = getattr(self, task_attr, None)
+            setattr(self, task_attr, None)
+            if t is not None and not t.done():
+                t.cancel()
+        try:
+            await sess.close()
+        except Exception:
+            pass
+        self.patch(connected=False, streaming=False, busy=False, busyLabel="", source="cache")
+        self._persist_cache(force=True)
+        self.add_log("手环蓝牙连接已断开", "warn")
+        if not self._manual_disconnect and self.state.get("settings", {}).get("autoReconnect"):
+            self._start_auto_reconnect()
+
+    def _start_auto_reconnect(self):
+        if self.reconnect_task is not None and not self.reconnect_task.done():
+            return
+        self.reconnect_task = asyncio.create_task(self._auto_reconnect_loop())
+
+    async def _auto_reconnect_loop(self):
+        """断线自动重连：仅做直接重连（不删除配对），指数退避 10s → 20s → 40s → 60s。"""
+        delays = [10, 20, 40, 60]
+        self.patch(reconnecting=True)
+        try:
+            for attempt, delay in enumerate(delays, 1):
+                if self._manual_disconnect or self.session is not None:
+                    return
+                if not self.state.get("settings", {}).get("autoReconnect"):
+                    return
+                self.add_log(f"自动重连：{delay} 秒后尝试第 {attempt}/{len(delays)} 次直接重连…")
+                await asyncio.sleep(delay)
+                if self._manual_disconnect or self.session is not None or self.state.get("busy"):
+                    return
+                await self._connect(repair=False)
+                if self.session is not None:
+                    self.add_log("自动重连成功", "ok")
+                    return
+            self.add_log("自动重连未成功，请确认手环在身边后手动点「开始连接」", "warn")
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self.patch(reconnecting=False)
+
+    async def _battery_loop(self, sess):
+        """长连接期间每 15 分钟刷新一次电量，避免电量一直停留在连接那一刻。"""
+        try:
+            while self.session is sess and not getattr(sess.band, "_closed", False):
+                await asyncio.sleep(900)
+                if self.session is not sess or getattr(sess.band, "_closed", False):
+                    break
+                if self.state.get("busy"):
+                    continue
+                try:
+                    batt = await sess.get_battery()
+                    if batt and batt.get("level") is not None:
+                        self.patch_device(
+                            battery=batt["level"],
+                            batteryState=batt.get("state", self.state["device"]["batteryState"]),
+                        )
+                        self._persist_cache(force=True)
+                        self.add_log(f"定时刷新电量：{batt['level']}%")
+                except Exception as e:
+                    self.add_log(f"刷新电量失败：{type(e).__name__}", "warn")
+        except asyncio.CancelledError:
+            pass
+
     async def _after_connect(self, sess):
-        """连接+鉴权成功后的收尾：读设备信息/电量并更新 UI 状态。"""
+        """连接+鉴权成功后的收尾：读设备信息/电量、按设置自动对时、开启实时流与电量刷新。"""
+        self._manual_disconnect = False
+        self._cancel_reconnect_task()
         self.session = sess
         info = await sess.get_info()
         dev = info.get("device") or {}
         batt = info.get("battery") or {}
+        addr = resolve_band_address()
         self.patch_device(
             model=dev.get("model") or self.state["device"]["model"],
             firmware=dev.get("firmware") or self.state["device"]["firmware"],
             serial=dev.get("serial") or self.state["device"]["serial"],
+            address=addr or self.state["device"].get("address", ""),
             battery=batt.get("level", self.state["device"]["battery"]),
             batteryState=batt.get("state", self.state["device"]["batteryState"]),
-            address=DEFAULT_ADDR,
         )
-        self.patch(connected=True, busy=False, busyLabel="", lastSync=time.strftime("%H:%M"),
-                   source="live", timeSynced=False)
+        time_synced = False
+        if self.state.get("settings", {}).get("autoSyncTime"):
+            try:
+                await sess.sync_time()
+                time_synced = True
+                self.add_log("已自动同步时间到手环", "ok")
+            except Exception as e:
+                self.add_log(f"自动对时失败：{type(e).__name__}", "warn")
+        self.patch(
+            connected=True,
+            busy=False,
+            busyLabel="",
+            lastSync=time.strftime("%H:%M"),
+            source="live",
+            timeSynced=time_synced,
+        )
+        self._persist_cache(force=True)
         self.add_log("连接成功：设备信息与电量已更新", "ok")
-        # 连接成功后自动开启持续实时统计流（心率/步数/热量）
         self._start_stream()
+        if self.battery_task is not None and not self.battery_task.done():
+            self.battery_task.cancel()
+        self.battery_task = asyncio.create_task(self._battery_loop(sess))
 
-    async def _do_pair(self, label: str, hint: str):
+    async def _do_pair(self, addr: str, label: str, hint: str):
         """执行经典蓝牙配对（PC 侧自动确认，手环屏幕需点允许）。"""
         from classic_pair import pair_classic
         self.patch(busyLabel=label)
         self.add_log(hint, "warn")
         print(f">>> {hint} <<<", flush=True)
-        if not await pair_classic():
+        if not await pair_classic(addr):
             raise RuntimeError("手环未确认配对或未处于配对/可连接模式")
 
-    async def _direct_connect(self, label: str = "正在直接连接手环…"):
+    async def _direct_connect(self, addr: str, label: str = "正在直接连接手环…"):
         self.patch(busyLabel=label)
-        return await open_session(DEFAULT_ADDR, "nonce", attempts=3, auto_repair=False, connect_timeout=12.0)
+        return await open_session(
+            addr, "auto", attempts=2, auto_repair=False, connect_timeout=8.0, on_disconnect=self._on_band_disconnect
+        )
 
     async def _connect(self, repair: bool = False):
         """两个独立入口：
-        - repair=False（首页「连接手环」）：只做已配对设备的直接重连；不会配对，也不会删除/修改配对；
-        - repair=True（「新连接 / 重新匹配」）：删除旧配对（如有）→ 重新配对（手环屏幕确认）→ 连接。
+        - repair=False（开始连接）：只做已配对设备的直接重连；不会配对，也不会删除/修改配对；
+        - repair=True（新连接 / 重新匹配）：删除旧配对（如有）→ 重新配对（手环屏幕确认）→ 连接。
         """
-        if self.session is not None:
+        with self.lock:
+            if self.session is not None:
+                already = True
+                is_busy = False
+            elif self.state.get("busy"):
+                already = False
+                is_busy = True
+            else:
+                already = False
+                is_busy = False
+                self.state["busy"] = True
+                self.state["busyLabel"] = "正在新连接 / 重新匹配…" if repair else "正在重新连接手环…"
+                self.state["source"] = "live"
+        if already:
             self.add_log("已经连接，无需重复连接")
             return
+        if is_busy:
+            self.add_log("当前有操作在进行中，请稍候", "warn")
+            return
+        self._broadcast()
+        self._manual_disconnect = False
+        self._cancel_reconnect_task()
+
+        addr = resolve_band_address()
+        if not addr:
+            self.patch(busy=False, busyLabel="", source="cache")
+            self.add_log("尚未配置手环 MAC 地址，请先在「设备 → 配置向导」中扫描或填写蓝牙地址", "err")
+            return
+
         from classic_pair import is_classic_paired, unpair_classic
-        self.patch(busy=True, busyLabel=("正在新连接 / 重新匹配…" if repair else "正在重新连接手环…"), source="live")
         try:
-            paired = bool(await is_classic_paired())
+            paired = bool(await is_classic_paired(addr))
             if repair:
                 self.add_log("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 建立连接")
                 if paired:
                     self.patch(busyLabel="正在删除旧配对…")
-                    await unpair_classic(quiet=True); await asyncio.sleep(0.5)
+                    await unpair_classic(addr, quiet=True)
+                    await asyncio.sleep(0.5)
                     self.add_log("旧配对已删除", "warn")
-                await self._do_pair("正在配对（手环屏幕点允许）…",
-                                    "新连接 / 重新匹配：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”")
-                sess = await self._direct_connect("配对完成，正在建立连接…")
+                await self._do_pair(
+                    addr,
+                    "正在配对（手环屏幕点允许）…",
+                    "新连接 / 重新匹配：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”",
+                )
+                sess = await self._direct_connect(addr, "配对完成，正在建立连接…")
             else:
                 if not paired:
                     self.patch(busy=False, busyLabel="", source="cache")
                     self.add_log("尚未与手环配对，不能直接重连；请点击「新连接 / 重新匹配」完成首次配对", "warn")
                     return
                 self.add_log("已配对：只尝试直接重连，不会删除或修改配对")
-                sess = await self._direct_connect("已配对，正在直接重连…")
+                sess = await self._direct_connect(addr, "已配对，正在直接重连…")
             await self._after_connect(sess)
         except Exception as e:  # noqa: BLE001
             self.patch(busy=False, busyLabel="")
             self.add_log(f"连接失败：{type(e).__name__}: {str(e)[:180]}", "err")
             self.patch(source="cache" if self.session is None else "live")
             if self.session is None:
-                self.add_log("提示：手环离开范围/断线回来后，请确认它在身边、处于可连接状态且手机蓝牙已关闭，再点「连接手环」重试；只有首次配对或需要重新匹配时，才点「新连接 / 重新匹配」（会删除旧配对并需手环确认）", "warn")
+                self.add_log(
+                    "提示：手环离开范围/断线回来后，请确认它在身边、处于可连接状态且手机蓝牙已关闭，再点「开始连接」重试；"
+                    "只有首次配对或需要重新匹配时，才点「新连接 / 重新匹配」",
+                    "warn",
+                )
 
     async def _repair(self):
         """用户点「新连接 / 重新匹配」：先断开当前会话（如有），再删除旧配对（如有）→ 配对 → 连接。"""
@@ -284,24 +715,30 @@ class Service:
     def _apply_realtime_sample(self, s: dict):
         """把一条 RealTimeStats 事件并入 state；实时流每次推送都会调用。"""
         upd = {}
-        # 注意：RealTimeStats.standingHours 实测与每日汇总的 standHours 语义不一致（实时流里为 0），
-        # 站立小时数以每日汇总/同步结果为准，不用实时流覆盖。
         for k in ("steps", "calories"):
             if s.get(k) is not None:
                 upd[k] = s[k]
         hr = s.get("heartRate")
+        now_sec = time.strftime("%H:%M:%S")
         if hr and hr > 10:
+            hr = int(hr)
             upd["heartRate"] = hr
             upd["hrTime"] = time.strftime("%H:%M")
             with self.lock:
                 hist = self.state.setdefault("hrHistory", [])
-                if not hist or hist[-1] != hr:
-                    hist.append(hr)
-                    del hist[:-24]
+                last_v = hist[-1]["v"] if hist and isinstance(hist[-1], dict) else (hist[-1] if hist else None)
+                last_t = hist[-1]["t"] if hist and isinstance(hist[-1], dict) else ""
+                if last_v != hr or last_t != now_sec:
+                    hist.append({"t": now_sec, "v": hr})
+                    del hist[:-60]
         if upd:
-            upd["lastRealtimeAt"] = time.strftime("%H:%M:%S")
-            self.patch_realtime(**upd)
-            self.patch(lastSync=time.strftime("%H:%M"), source="live")
+            upd["lastRealtimeAt"] = now_sec
+            with self.lock:
+                self.state["realtime"].update(upd)
+                self.state["lastSync"] = time.strftime("%H:%M")
+                self.state["source"] = "live"
+            self._broadcast()
+            self._persist_cache(force=False)
 
     def _start_stream(self):
         if self.session is None:
@@ -343,13 +780,7 @@ class Service:
         finally:
             self.patch(streaming=False)
             if self.session is sess and getattr(band, "_closed", False):
-                self.session = None
-                self.patch(connected=False, busy=False, busyLabel="")
-                self.add_log("手环连接已断开（实时流停止）", "warn")
-                try:
-                    await sess.close()
-                except Exception:
-                    pass
+                await self._handle_unexpected_disconnect(band)
 
     async def _stop_stream(self, send_stop: bool = True):
         task = self.stream_task
@@ -371,7 +802,7 @@ class Service:
     async def _heartbeat(self):
         """开启（或重启）持续实时统计流。"""
         if self.session is None:
-            self.add_log("未连接手环，先点击“连接手环”", "warn")
+            self.add_log("未连接手环，先点击“开始连接”", "warn")
             return
         if self.state["busy"]:
             self.add_log("当前有操作在进行中，请稍候")
@@ -391,63 +822,85 @@ class Service:
 
     async def _stop_stream_manual(self):
         if self.session is None:
-            self.add_log("未连接手环"); return
-        await self._stop_stream(send_stop=True)
-        self.add_log("实时流已手动停止", "ok")
-
-    def _refresh_health_state(self):
-        """把 health.json 的最新摘要同步进 UI state（在 worker loop 里调用即可）。"""
-        try:
-            hum = health_mod.summary_for_ui()
-            self.patch(health=hum, sleep=hum.get("sleep"))
-            today = hum.get("today") or {}
-            rt_upd = {}
-            if today.get("steps"):
-                rt_upd["steps"] = today["steps"]
-            if today.get("activeCalories") is not None:
-                rt_upd["calories"] = today["activeCalories"]
-            if today.get("standHours") is not None:
-                rt_upd["standingHours"] = today["standHours"]
-            if today.get("hrResting"):
-                rt_upd["restingHr"] = today["hrResting"]
-            if rt_upd:
-                self.patch_realtime(**rt_upd)
-                self.patch(lastSync=time.strftime("%H:%M"))
-        except Exception as e:  # noqa: BLE001
-            self.add_log(f"读取健康数据摘要失败：{type(e).__name__}: {str(e)[:120]}", "warn")
-
-    async def _sync_health(self, days: int = 7):
+            self.add_log("未连接手环")
+            return
         if self.state["busy"]:
             self.add_log("当前有操作在进行中，请稍候")
             return
+        await self._stop_stream(send_stop=True)
+        self._persist_cache(force=True)
+        self.add_log("实时流已手动停止", "ok")
+
+    async def _find_band(self, start: bool = True):
         if self.session is None:
-            # 未连接手环也能同步：从云端读取手机已同步的睡眠摘要
-            self.patch(busy=True, busyLabel="正在从云端获取睡眠数据…")
+            self.add_log("未连接手环，无法查找手环", "warn")
+            return
+        try:
+            await self.session.find_band(start)
+            self.add_log("已发送查找手环指令（手环将震动提示）" if start else "已停止查找手环", "ok")
+        except Exception as e:  # noqa: BLE001
+            self.add_log(f"查找手环失败：{type(e).__name__}: {str(e)[:120]}", "err")
+
+    def _refresh_health_state(self):
+        """把 health.json 的最新摘要同步进 UI state。"""
+        try:
+            hum = health_mod.summary_for_ui()
+            today = hum.get("today") or {}
+            with self.lock:
+                self.state["health"] = hum
+                self.state["sleep"] = hum.get("sleep")
+                if today.get("steps") and today["steps"] > (self.state["realtime"].get("steps") or 0):
+                    self.state["realtime"]["steps"] = today["steps"]
+                if today.get("activeCalories") is not None and (self.state["realtime"].get("calories") or 0) == 0:
+                    self.state["realtime"]["calories"] = today["activeCalories"]
+                if today.get("standHours") is not None:
+                    self.state["realtime"]["standingHours"] = today["standHours"]
+                if today.get("hrResting"):
+                    self.state["realtime"]["restingHr"] = today["hrResting"]
+                self.state["lastSync"] = time.strftime("%H:%M")
+            self._broadcast()
+            self._persist_cache(force=True)
+        except Exception as e:  # noqa: BLE001
+            self.add_log(f"读取健康数据摘要失败：{type(e).__name__}: {str(e)[:120]}", "warn")
+
+    async def _sync_health(self, days: int = 30):
+        if self.state["busy"]:
+            self.add_log("当前有操作在进行中，请稍候")
+            return
+        cloud_days = max(30, int(days))
+        if self.session is None:
+            self.patch(busy=True, busyLabel="正在同步小米云端历史数据…")
             try:
-                await health_mod.sync_cloud_sleep(int(days), log_fn=self.add_log)
+                res = await health_mod.sync_cloud_health(days=cloud_days, sleep_days=7, log_fn=self.add_log)
                 self._refresh_health_state()
-                self.add_log("云端睡眠同步完成（手环未连接，仅更新睡眠；步数等需连接手环）", "ok")
+                self.add_log(
+                    f"云端同步完成：每日健康 {res.get('daily', 0)} 天（步数/卡路里/血氧），睡眠 {res.get('sleep', 0)} 晚",
+                    "ok",
+                )
             except Exception as e:  # noqa: BLE001
-                self.add_log(f"云端睡眠同步失败：{type(e).__name__}: {str(e)[:160]}", "err")
+                self.add_log(f"云端健康同步失败：{type(e).__name__}: {str(e)[:160]}", "err")
             self.patch(busy=False, busyLabel="")
             return
-        self.patch(busy=True, busyLabel="正在同步健康数据…")
+        self.patch(busy=True, busyLabel="正在同步手环与云端健康数据…")
         try:
-            res = await self.session.sync_health(int(days))
+            res = await self.session.sync_health(min(7, int(days)))
             try:
-                await health_mod.sync_cloud_sleep(int(days), log_fn=self.add_log)
+                await health_mod.sync_cloud_health(days=cloud_days, sleep_days=7, log_fn=self.add_log)
             except Exception as e:  # noqa: BLE001
-                self.add_log(f"云端睡眠补充失败（不影响手环同步）：{type(e).__name__}: {str(e)[:120]}", "warn")
+                self.add_log(f"云端历史补充失败（不影响手环同步）：{type(e).__name__}: {str(e)[:120]}", "warn")
             self._refresh_health_state()
             self.patch(busy=False, busyLabel="")
-            self.add_log(f"健康数据同步完成：文件 {res.get('files', 0)} 个，睡眠 {res.get('sleep', 0)} 条，每日汇总 {res.get('daily', 0)} 天", "ok")
+            self.add_log(
+                f"健康数据同步完成：手环文件 {res.get('files', 0)} 个，已合并近 {cloud_days} 天云端历史",
+                "ok",
+            )
         except Exception as e:  # noqa: BLE001
             self.patch(busy=False, busyLabel="")
             self.add_log(f"健康数据同步失败：{type(e).__name__}: {str(e)[:160]}", "err")
 
     async def _sync_time(self):
         if self.session is None:
-            self.add_log("未连接手环，先点击“连接手环”", "warn")
+            self.add_log("未连接手环，先点击“开始连接”", "warn")
             return
         if self.state["busy"]:
             self.add_log("当前有操作在进行中，请稍候")
@@ -462,17 +915,45 @@ class Service:
             self.add_log(f"时间同步失败：{type(e).__name__}: {str(e)[:160]}", "err")
 
     async def _disconnect(self, note: str = "已断开会话"):
+        self._manual_disconnect = True
+        self._cancel_reconnect_task()
         sess = self.session
+        if self.battery_task is not None and not self.battery_task.done():
+            self.battery_task.cancel()
+            self.battery_task = None
         if sess is not None:
             await self._stop_stream(send_stop=True)
         self.session = None
-        self.patch(busy=False, busyLabel="", connected=False, streaming=False)
+        self.patch(busy=False, busyLabel="", connected=False, streaming=False, source="cache")
+        self._persist_cache(force=True)
         if sess is not None:
             try:
                 await sess.close()
                 self.add_log(note)
             except Exception as e:  # noqa: BLE001
                 self.add_log(f"断开时出错：{type(e).__name__}: {str(e)[:120]}", "warn")
+
+    # ------------------------------------------------------------ export
+    @staticmethod
+    def export_daily_csv() -> bytes:
+        h = health_mod.load_health()
+        daily = h.get("daily") or {}
+        buf = io.StringIO()
+        cols = [
+            "date", "steps", "activeCalories", "calories", "standHours",
+            "hrResting", "hrAvg", "hrMin", "hrMax",
+            "spo2Avg", "spo2Min", "spo2Max",
+            "stressAvg", "stressMin", "stressMax",
+            "vitalityCurrent", "trainingLoadDay", "trainingLoadWeek",
+        ]
+        writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+        writer.writeheader()
+        for date in sorted(daily.keys(), reverse=True):
+            row = dict(daily[date])
+            row["date"] = date
+            writer.writerow(row)
+        # UTF-8 with BOM for Excel compatibility on Windows
+        return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
     # ------------------------------------------------------------ scheduling from HTTP threads
     def trigger_connect(self):
@@ -486,6 +967,9 @@ class Service:
 
     def trigger_stop_stream(self):
         self.submit(self._stop_stream_manual())
+
+    def trigger_find_band(self, start: bool = True):
+        self.submit(self._find_band(start))
 
     def trigger_sync_time(self):
         self.submit(self._sync_time())
@@ -513,27 +997,46 @@ class _StateLogHandler(logging.Handler):
 
 class Handler(BaseHTTPRequestHandler):
     svc: Service = None  # set in main()
-    server_version = "MiBandPC/1.0"
+    server_version = "MiBandPC/1.1"
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt, *args):  # silence access logs
+    def log_message(self, fmt, *args):
         pass
+
+    def _send_bytes(self, body: bytes, ctype: str, status: int = 200, extra_headers: dict | None = None):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
 
     def _json(self, obj, status=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(body, "application/json; charset=utf-8", status)
 
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/api/events":
             return self._sse()
         if path == "/api/state":
-            return self._json(self.svc.snapshot())
+            return self._send_bytes(self.svc.snapshot_bytes(), "application/json; charset=utf-8")
+        if path == "/api/export/health.json":
+            data = json.dumps(health_mod.load_health(), ensure_ascii=False, indent=2).encode("utf-8")
+            return self._send_bytes(
+                data,
+                "application/json; charset=utf-8",
+                extra_headers={"Content-Disposition": 'attachment; filename="miband-health.json"'},
+            )
+        if path == "/api/export/daily.csv":
+            data = self.svc.export_daily_csv()
+            return self._send_bytes(
+                data,
+                "text/csv; charset=utf-8",
+                extra_headers={"Content-Disposition": 'attachment; filename="miband-daily.csv"'},
+            )
         # static files
         rel = path.lstrip("/") or "index.html"
         fp = (WEB / rel).resolve()
@@ -548,16 +1051,10 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/html; charset=utf-8"
         elif fp.suffix in (".js", ".css"):
             ctype += "; charset=utf-8"
-        data = fp.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+        self._send_bytes(fp.read_bytes(), ctype)
 
     def _sse(self):
-        """Server-Sent Events：状态一有变化就推送完整快照；15 秒无变化时发注释心跳保活。"""
+        """Server-Sent Events：状态一有变化就推送预编码快照；15 秒无变化时发注释心跳保活。"""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-transform")
@@ -565,18 +1062,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
-            self.wfile.write(b"retry: 1000\n\n"); self.wfile.flush()
+            self.wfile.write(b"retry: 1000\n\n")
+            self.wfile.flush()
         except Exception:
             return
         q = self.svc.subscribe()
         try:
             while True:
                 try:
-                    snap = q.get(timeout=15)
+                    payload = q.get(timeout=15)
                 except queuelib.Empty:
-                    self.wfile.write(b": ping\n\n"); self.wfile.flush()
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
                     continue
-                payload = json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 self.wfile.write(b"data: " + payload + b"\n\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, ValueError):
@@ -594,6 +1092,14 @@ class Handler(BaseHTTPRequestHandler):
                 raw_body = self.rfile.read(length)
             except Exception:
                 raw_body = b""
+        body = {}
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+                if isinstance(parsed, dict):
+                    body = parsed
+            except Exception:
+                body = {}
         try:
             if path == "/api/connect":
                 self.svc.trigger_connect()
@@ -603,21 +1109,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.svc.trigger_heartbeat()
             elif path == "/api/stop-stream":
                 self.svc.trigger_stop_stream()
+            elif path == "/api/find-band":
+                self.svc.trigger_find_band(bool(body.get("start", True)))
             elif path == "/api/sync-time":
                 self.svc.trigger_sync_time()
             elif path == "/api/sync-health":
-                days = 7
-                try:
-                    if raw_body:
-                        days = int(json.loads(raw_body).get("days", 7))
-                except Exception:
-                    days = 7
+                days = int(body.get("days", 30))
                 self.svc.trigger_sync_health(days)
             elif path == "/api/disconnect":
                 self.svc.trigger_disconnect()
+            elif path == "/api/settings":
+                res = self.svc.update_settings(body)
+                return self._json({"ok": True, "settings": res})
+            elif path == "/api/config":
+                res = self.svc.update_config(body)
+                return self._json({"ok": True, "config": res})
+            elif path == "/api/scan":
+                secs = float(body.get("seconds", 5.0))
+                devices = self.svc.scan_ble_sync(secs)
+                return self._json({"ok": True, "devices": devices})
             else:
                 return self._json({"ok": False, "error": "unknown endpoint"}, 404)
             return self._json({"ok": True})
+        except ValueError as e:
+            return self._json({"ok": False, "error": str(e)}, 400)
         except Exception as e:  # noqa: BLE001
             return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
 
@@ -638,11 +1153,20 @@ def launch_window(url: str):
     if edge:
         profile = ROOT / ".edge-app-profile"
         try:
-            subprocess.Popen([
-                edge, f"--app={url}", "--window-size=470,940", "--window-position=120,40",
-                f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-                "--disable-features=msEdgeSidebarV2,msEdgeTabPreloads",
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(
+                [
+                    edge,
+                    f"--app={url}",
+                    "--window-size=470,940",
+                    "--window-position=120,40",
+                    f"--user-data-dir={profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-features=msEdgeSidebarV2,msEdgeTabPreloads",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             return
         except Exception:
             pass
@@ -662,7 +1186,6 @@ def main():
     svc.start()
     Handler.svc = svc
     url = f"http://127.0.0.1:{args.port}/"
-    # Windows 上 HTTPServer 默认 SO_REUSEADDR 会允许两个进程同时 bind 同一端口，这里显式探测是否已在运行
     try:
         import urllib.request
         with urllib.request.urlopen(url + "api/state", timeout=0.8) as r:

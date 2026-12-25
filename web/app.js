@@ -1,37 +1,45 @@
 /* 小米手环 PC 伴侣前端：纯原生 JS，无外部依赖 */
 (() => {
   "use strict";
-  const GOAL = 8000;
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
+  const escHtml = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
 
-  // 仅当以 file:// 打开或后端不可用时使用（设计预览/离线查看）
   const FALLBACK_STATE = {
-    connected: false, busy: false, busyLabel: "", streaming: false, source: "cache", lastSync: "--:--", timeSynced: false,
-    device: { name: "Xiaomi Smart Band 11", model: "—", firmware: "—", serial: "—", battery: 0, batteryState: 0 },
+    connected: false, busy: false, busyLabel: "", streaming: false, reconnecting: false, source: "cache", lastSync: "--:--", timeSynced: false,
+    device: { name: "Xiaomi Smart Band", model: "—", firmware: "—", serial: "—", address: "", battery: 0, batteryState: 0 },
     realtime: { steps: 0, calories: 0, standingHours: 0, heartRate: null, hrTime: "" },
     hrHistory: [],
-    log: [
-      { t: "预览模式：未连接后端，显示本地缓存", level: "warn" },
-    ],
+    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0 },
+    config: { address: "", hasKey: false, keyPreview: "", hasPhoneId: false },
+    health: { sleep: null, sleepHistory: [], daily: {}, today: null, hourly: {} },
+    log: [{ t: "预览模式：未连接本地服务", level: "warn" }],
   };
 
   let state = FALLBACK_STATE;
-  let lastLogCount = -1;
   let logPinnedBottom = true;
   let toastTimer = 0;
   let pollTimer = 0;
   let statusMenuOpen = false;
   let lastSparkKey = "";
+  let sparkPoints = [];
   let lastHrSeen = null;
   let lastHrChangeAt = null;
+  let lastHrAlertAt = 0;
+  let settingsHydrated = false;
+  let configHydrated = false;
+  let lastTrendsKey = "";
+  let stepsRangeDays = 7;
+  let calRangeDays = 7;
+  let rhrRangeDays = 7;
+  let spo2RangeDays = 7;
+  let zoneRangeDays = 7;
 
   function fmtClock(d) {
     const p = (n) => String(n).padStart(2, "0");
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }
 
-  // ────────────────────────── helpers
   function toast(msg, ms = 2600) {
     const el = $("toast");
     el.textContent = msg;
@@ -57,47 +65,78 @@
     $("dateLine").textContent = `${now.getMonth() + 1}月${now.getDate()}日 · ${weeks[now.getDay()]}`;
     const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     $("bandTime").textContent = hhmm;
-    const smalls = document.querySelectorAll(".band .screen small");
-    smalls.forEach((s) => (s.textContent = `${weeks[now.getDay()].slice(2)} ${now.getDate()}`));
+    document.querySelectorAll(".band .screen small").forEach((s) => {
+      s.textContent = `${weeks[now.getDay()].slice(2)} ${now.getDate()}`;
+    });
   }
 
-  function sparkline(history) {
-    const key = JSON.stringify(history || []);
+  function normalizeHrHistory(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((item) => (typeof item === "object" && item !== null ? { t: item.t || "", v: Number(item.v) } : { t: "", v: Number(item) }))
+      .filter((x) => Number.isFinite(x.v) && x.v > 10);
+  }
+
+  function sparkline(rawHistory) {
+    const list = normalizeHrHistory(rawHistory);
+    const key = JSON.stringify(list);
     if (key === lastSparkKey) return;
     lastSparkKey = key;
-    const line = $("hrLine");
-    const area = $("hrArea");
+    const line = $("hrLine"), area = $("hrArea"), rangeEl = $("hrRange");
     if (!line) return;
-    const rawCount = (history || []).length;
-    if (rawCount <= 1) {
-      // 只有一个样本时画一条淡淡的待补全虚线，不伪造曲线
+
+    if (list.length <= 1) {
+      sparkPoints = [];
       line.setAttribute("d", "M 4 24 L 176 24");
       line.style.strokeDasharray = "2 7";
       line.style.opacity = ".5";
       area.setAttribute("d", "");
+      if (rangeEl) rangeEl.textContent = "";
       return;
     }
     line.style.strokeDasharray = "";
     line.style.opacity = "";
-    let vals = history.map((v) => Number(v)).filter((v) => Number.isFinite(v));
-    if (!vals.length) vals = [0, 0];
-    const W = 180, H = 38, padX = 2, padY = 7;
+    const vals = list.map((x) => x.v);
     const min = Math.min(...vals), max = Math.max(...vals);
+    if (rangeEl) rangeEl.textContent = `区间 ${min}–${max} bpm`;
+    const W = 180, H = 42, padX = 3, padY = 7;
     const span = Math.max(1, max - min);
-    const pts = vals.map((v, i) => {
-      const x = padX + (i * (W - padX * 2)) / (vals.length - 1);
-      const y = max === min ? H * 0.55 : padY + (1 - (v - min) / span) * (H - padY * 2);
-      return [x, y];
+    const pts = list.map((item, i) => {
+      const x = padX + (i * (W - padX * 2)) / (list.length - 1);
+      const y = max === min ? H * 0.55 : padY + (1 - (item.v - min) / span) * (H - padY * 2);
+      return { x, y, v: item.v, t: item.t };
     });
-    // 简单的平滑曲线（Catmull-Rom 风格二次贝塞尔近似）
-    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    sparkPoints = pts;
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
     for (let i = 1; i < pts.length; i++) {
       const p0 = pts[i - 1], p1 = pts[i];
-      const cx = (p0[0] + p1[0]) / 2;
-      d += ` C ${cx.toFixed(1)} ${p0[1].toFixed(1)}, ${cx.toFixed(1)} ${p1[1].toFixed(1)}, ${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
+      const cx = (p0.x + p1.x) / 2;
+      d += ` C ${cx.toFixed(1)} ${p0.y.toFixed(1)}, ${cx.toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
     }
     line.setAttribute("d", d);
     area.setAttribute("d", `${d} L ${W - padX} ${H} L ${padX} ${H} Z`);
+  }
+
+  function bindSparkHover() {
+    const svg = $("hrSpark"), dot = $("hrHoverDot"), tip = $("hrTip");
+    if (!svg || !dot || !tip) return;
+    const hide = () => { dot.classList.remove("show"); tip.hidden = true; };
+    svg.addEventListener("pointermove", (e) => {
+      if (!sparkPoints.length) return;
+      const rect = svg.getBoundingClientRect();
+      const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 180;
+      let best = sparkPoints[0], bestDist = Infinity;
+      for (const p of sparkPoints) {
+        const dist = Math.abs(p.x - relX);
+        if (dist < bestDist) { bestDist = dist; best = p; }
+      }
+      dot.setAttribute("cx", best.x.toFixed(1));
+      dot.setAttribute("cy", best.y.toFixed(1));
+      dot.classList.add("show");
+      tip.textContent = best.t ? `${best.t} · ${best.v} bpm` : `${best.v} bpm`;
+      tip.hidden = false;
+    });
+    svg.addEventListener("pointerleave", hide);
   }
 
   function renderLog(log, force) {
@@ -108,19 +147,14 @@
     if (!force && stamp === box.dataset.stamp) return;
     box.dataset.stamp = stamp;
     if (!arr.length) {
-      box.innerHTML = '<div class="log-empty">暂无运行日志。点击「连接手环」后，这里会实时显示协议流程。</div>';
-      lastLogCount = 0;
+      box.innerHTML = '<div class="log-empty">暂无运行日志。点击「开始连接」后，这里会实时显示协议流程。</div>';
       return;
     }
-    box.innerHTML = arr.map((l) => {
-      const esc = String(l.t ?? "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
-      return `<div class="log-line ${l.level || "info"}">${esc}</div>`;
-    }).join("");
-    lastLogCount = arr.length;
+    box.innerHTML = arr.map((l) => `<div class="log-line ${l.level || "info"}">${escHtml(l.t)}</div>`).join("");
     if (logPinnedBottom) box.scrollTop = box.scrollHeight;
   }
 
-  // ────────────────────────── sleep
+  // ────────────────────────── sleep & vitals
   const SLEEP_COLORS = { deep: "#5b56d9", light: "#9a8ef2", rem: "#1fa99a", awake: "#ffb05c" };
   const SLEEP_NAMES = { deep: "深睡", light: "浅睡", rem: "REM", awake: "清醒" };
 
@@ -136,21 +170,53 @@
     return h ? `${h}时${mm}分` : `${mm}分`;
   }
 
+  function renderSpo2(today, slp) {
+    const spo2 = today?.spo2Avg ?? slp?.avg_spo2 ?? null;
+    $("vSpo2").textContent = spo2 != null ? String(spo2) : "--";
+    const pin = $("spo2Pin"), tag = $("spo2Tag");
+    if (spo2 != null) {
+      // 85% -> 0%, 90% -> 33.3%, 95% -> 66.7%, 100% -> 100%
+      const pct = Math.max(2, Math.min(98, ((spo2 - 85) / 15) * 100));
+      if (pin) { pin.style.left = `${pct.toFixed(1)}%`; pin.hidden = false; }
+      if (tag) {
+        if (spo2 >= 95) { tag.textContent = "正常"; tag.dataset.level = "ok"; }
+        else if (spo2 >= 90) { tag.textContent = "留意"; tag.dataset.level = "warn"; }
+        else { tag.textContent = "偏低"; tag.dataset.level = "low"; }
+      }
+    } else {
+      if (pin) pin.hidden = true;
+      if (tag) { tag.textContent = "SpO2"; delete tag.dataset.level; }
+    }
+    const mn = today?.spo2Min, mx = today?.spo2Max;
+    if (mn != null && mx != null) {
+      $("vSpo2Range").textContent = `区间 ${mn}% – ${mx}%`;
+    } else if (spo2 != null) {
+      $("vSpo2Range").textContent = "夜间睡眠均值";
+    } else {
+      $("vSpo2Range").textContent = "待同步";
+    }
+    if (today?.spo2Latest != null) {
+      $("vSpo2Latest").textContent = `最近 ${today.spo2Latest}%${today.spo2LatestTime ? " (" + today.spo2LatestTime + ")" : ""}`;
+    } else {
+      $("vSpo2Latest").textContent = "";
+    }
+    $("spo2Sub").textContent = today?.origin === "cloud" ? "云端均值" : (today?.spo2Avg != null ? "今日均值" : "待同步");
+  }
+
   function renderSleep(slp) {
     const card = $("sleepCard");
     if (!card) return;
-    const connected = !!state.connected;
     const has = !!slp && (Number(slp.total) > 0 || (Array.isArray(slp.stages) && slp.stages.length > 0) || Number(slp.light) > 0 || Number(slp.deep) > 0 || Number(slp.rem) > 0);
     card.dataset.state = has ? "has" : "empty";
     if (!has) {
-      $("sleepSub").textContent = connected ? "尚未同步 · 点击下方「同步健康数据」读取手环里的睡眠" : "连接手环后可同步夜间数据";
+      $("sleepSub").textContent = "点右侧同步";
       $("sleepTag").textContent = "待同步";
       return;
     }
-    $("sleepSub").textContent = `${slp.dateStr ? slp.dateStr + " · " : ""}${slp.originLabel || "手环记录"}${slp.quality != null && slp.quality >= 0 ? " · 睡眠质量 " + slp.quality : ""}`;
+    $("sleepSub").textContent = `${slp.dateStr ? slp.dateStr.slice(5) : ""}${slp.quality != null && slp.quality > 0 ? " · " + slp.quality + "分" : ""}`;
     $("sleepTag").textContent = slp.origin === "cloud" ? "云端" : "手环";
-    $("sleepTotal").textContent = fmtMinutes(slp.total);
-    $("sleepTimes").textContent = `${slp.startStr || "--:--"} – ${slp.endStr || "--:--"}`;
+    $("sleepTotal").textContent = fmtMinutesShort(slp.total);
+    $("sleepTimes").textContent = `${slp.startStr || "--:--"}–${slp.endStr || "--:--"}`;
 
     let segs = [];
     const stages = (slp.stages || []).filter((x) => Array.isArray(x) && typeof x[1] === "string" && SLEEP_COLORS[x[1]]);
@@ -179,56 +245,589 @@
     if (!(Number(dur.deep) > 0) && !(Number(dur.light) > 0) && !(Number(dur.rem) > 0) && !(Number(dur.awake) > 0)) {
       for (const sg of merged) dur[sg.key] = sg.mins;
     }
-    const legendParts = ["deep", "light", "rem", "awake"]
+    const legendParts = ["deep", "light", "rem"]
       .filter((k) => Number(dur[k]) > 0)
       .map((k) => `<span><i class="sd" style="background:${SLEEP_COLORS[k]}"></i>${SLEEP_NAMES[k]} <b>${fmtMinutesShort(dur[k])}</b></span>`);
-    if (slp.avg_hr) legendParts.push(`<span><i class="sd" style="background:#ff8f8f"></i>平均心率 <b>${slp.avg_hr} bpm</b></span>`);
-    if (slp.avg_spo2) legendParts.push(`<span><i class="sd" style="background:#59b6ff"></i>平均血氧 <b>${slp.avg_spo2}%</b></span>`);
     $("sleepLegend").innerHTML = legendParts.join("");
+  }
+
+  // ────────────────────────── trends line & bar helpers
+  function renderLineChart(container, points, opts) {
+    // points: [{date, val}]
+    if (!points.length) {
+      container.innerHTML = `<div class="chart-empty">${escHtml(opts.emptyText || "暂无数据")}</div>`;
+      return;
+    }
+    const W = 380, H = 142, padL = 16, padR = 16, top = 22, bot = 114;
+    const vals = points.map((p) => p.val);
+    const maxVal = Math.max(...vals);
+    const minVal = Math.min(...vals);
+    const maxScale = Math.max(opts.goal || 0, maxVal, 10) * 1.08;
+    const n = points.length;
+    const coords = points.map((p, i) => {
+      const x = n === 1 ? W / 2 : padL + (i * (W - padL - padR)) / (n - 1);
+      const y = bot - (p.val / maxScale) * (bot - top);
+      return { x, y, date: p.date, val: p.val };
+    });
+
+    // 平滑折线路径
+    let pathD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+    for (let i = 1; i < coords.length; i++) {
+      const p0 = coords[i - 1], p1 = coords[i];
+      const cx = (p0.x + p1.x) / 2;
+      pathD += ` C ${cx.toFixed(1)} ${p0.y.toFixed(1)}, ${cx.toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+    }
+    const areaD = `${pathD} L ${coords[n - 1].x.toFixed(1)} ${bot} L ${coords[0].x.toFixed(1)} ${bot} Z`;
+
+    let svg = "";
+    // 基线
+    svg += `<line x1="${padL}" y1="${bot}" x2="${W - padR}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
+    // 目标虚线
+    if (opts.goal && opts.goal > 0) {
+      const gy = bot - (opts.goal / maxScale) * (bot - top);
+      svg += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="${opts.color}" stroke-dasharray="3 4" stroke-opacity=".42"/>`;
+      svg += `<text x="${W - padR}" y="${(gy - 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#9a8d7f">目标 ${fmt(opts.goal)}</text>`;
+    }
+    svg += `<path d="${areaD}" fill="${opts.fill}"/>`;
+    svg += `<path d="${pathD}" fill="none" stroke="${opts.color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+    // 找最高值索引
+    let maxIdx = 0;
+    for (let i = 1; i < coords.length; i++) {
+      if (coords[i].val > coords[maxIdx].val) maxIdx = i;
+    }
+
+    const compact = !!opts.onlyMaxLabel; // 30天模式：不显示每天数值，仅标注最高值
+    coords.forEach((c, i) => {
+      const isMax = i === maxIdx;
+      const r = compact ? (isMax ? 3.8 : 2) : 3.2;
+      svg += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" fill="${isMax ? opts.color : '#fff'}" stroke="${opts.color}" stroke-width="${isMax ? 2 : 1.7}"><title>${c.date}: ${fmt(c.val)}${opts.unit || ""}</title></circle>`;
+      if (!compact) {
+        const label = opts.fmtVal ? opts.fmtVal(c.val) : fmt(c.val);
+        svg += `<text x="${c.x.toFixed(1)}" y="${(c.y - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isMax ? 700 : 500}" fill="${isMax ? opts.color : '#6f655b'}">${label}</text>`;
+      } else if (isMax) {
+        const anchor = c.x < 65 ? "start" : c.x > W - 65 ? "end" : "middle";
+        const label = `最高 ${fmt(c.val)}${opts.unit || ""}`;
+        svg += `<text x="${c.x.toFixed(1)}" y="${Math.max(11, c.y - 8).toFixed(1)}" text-anchor="${anchor}" font-size="10" font-weight="700" fill="${opts.color}">${label}</text>`;
+      }
+    });
+
+    // X 轴日期刻度（7天全显示，30天稀疏显示 5 个刻度）
+    const tickIndices = !compact
+      ? coords.map((_, i) => i)
+      : Array.from(new Set([0, Math.floor((n - 1) * 0.25), Math.floor((n - 1) * 0.5), Math.floor((n - 1) * 0.75), n - 1]));
+    tickIndices.forEach((idx) => {
+      const c = coords[idx];
+      if (!c) return;
+      svg += `<text x="${c.x.toFixed(1)}" y="133" text-anchor="middle" font-size="9.5" fill="#7c7064">${c.date.slice(5)}</text>`;
+    });
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+  }
+
+  // ────────────────────────── trends charts
+  function renderTrends(health, goal) {
+    const key = JSON.stringify([
+      health?.updatedAt, goal, stepsRangeDays, calRangeDays, rhrRangeDays, spo2RangeDays, zoneRangeDays,
+      Object.keys(health?.daily || {}).length, (health?.sleepHistory || []).length, (health?.weight || []).length,
+    ]);
+    if (key === lastTrendsKey) return;
+    lastTrendsKey = key;
+
+    const daily = health?.daily || {};
+    const allDates = Object.keys(daily).sort();
+
+    // 0. 本周 vs 上周小结
+    const last7 = allDates.slice(-7);
+    const prev7 = allDates.slice(-14, -7);
+    if (last7.length) {
+      const reached = last7.filter((d) => Number(daily[d]?.steps || 0) >= goal).length;
+      $("sumGoalDays").textContent = `${reached}/${last7.length} 天`;
+      $("sumGoalSub").textContent = `目标 ${fmt(goal)} 步`;
+      const avg7 = last7.reduce((a, d) => a + Number(daily[d]?.steps || 0), 0) / last7.length;
+      const wowEl = $("sumWow");
+      wowEl.classList.remove("up", "down");
+      if (prev7.length) {
+        const avgPrev = prev7.reduce((a, d) => a + Number(daily[d]?.steps || 0), 0) / prev7.length;
+        if (avgPrev > 0) {
+          const pct = Math.round(((avg7 - avgPrev) / avgPrev) * 100);
+          wowEl.textContent = `${pct >= 0 ? "+" : ""}${pct}%`;
+          wowEl.classList.add(pct >= 0 ? "up" : "down");
+          $("sumWowSub").textContent = `${fmt(Math.round(avg7))} vs ${fmt(Math.round(avgPrev))}`;
+        } else {
+          wowEl.textContent = "--";
+          $("sumWowSub").textContent = "上周无数据";
+        }
+      } else {
+        wowEl.textContent = fmt(Math.round(avg7));
+        $("sumWowSub").textContent = "近7天日均步数";
+      }
+    } else {
+      $("sumGoalDays").textContent = "--";
+      $("sumWow").textContent = "--";
+    }
+    const bedMins = (health?.sleepHistory || [])
+      .slice(0, 7)
+      .filter((s) => s.startStr && Number(s.total || 0) >= 120)
+      .map((s) => {
+        const [hh, mm] = s.startStr.split(":").map(Number);
+        let m = hh * 60 + mm;
+        if (m < 12 * 60) m += 24 * 60; // 跨午夜归一化到 12:00..36:00 区间求平均
+        return m;
+      });
+    if (bedMins.length) {
+      const avgM = Math.round(bedMins.reduce((a, b) => a + b, 0) / bedMins.length) % (24 * 60);
+      $("sumBedtime").textContent = `${String(Math.floor(avgM / 60)).padStart(2, "0")}:${String(avgM % 60).padStart(2, "0")}`;
+      $("sumBedSub").textContent = `近 ${bedMins.length} 晚主睡眠`;
+    } else {
+      $("sumBedtime").textContent = "--:--";
+      $("sumBedSub").textContent = "近7晚";
+    }
+
+    // 1. 步数折线图（默认 7 天，可切 30 天；30 天仅标最高值）
+    const stepDates = allDates.slice(-stepsRangeDays);
+    const stepPts = stepDates
+      .map((d) => ({ date: d, val: Number(daily[d]?.steps || 0) }))
+      .filter((p) => p.val > 0);
+    renderLineChart($("dailyStepsChart"), stepPts, {
+      color: "#ff6b1a",
+      fill: "rgba(255, 107, 26, .11)",
+      goal,
+      unit: " 步",
+      onlyMaxLabel: stepsRangeDays > 7,
+      fmtVal: (v) => (v >= 10000 ? (v / 1000).toFixed(1) + "k" : fmt(v)),
+      emptyText: "暂无步数历史，点击上方「立即同步」拉取云端数据",
+    });
+    if (stepPts.length) {
+      const avg = Math.round(stepPts.reduce((a, p) => a + p.val, 0) / stepPts.length);
+      const maxP = stepPts.reduce((a, b) => (b.val > a.val ? b : a), stepPts[0]);
+      $("dailyStepsFoot").textContent = `近 ${stepPts.length} 天 · 日均 ${fmt(avg)} 步 · 最高 ${fmt(maxP.val)} 步 (${maxP.date.slice(5)})`;
+    } else {
+      $("dailyStepsFoot").textContent = "点击上方「立即同步」拉取云端近 30 天步数";
+    }
+
+    // 2. 日消耗卡路里折线图（默认 7 天，可切 30 天；30 天仅标最高值）
+    const calDates = allDates.slice(-calRangeDays);
+    const calPts = calDates
+      .map((d) => ({ date: d, val: Number(daily[d]?.calories ?? daily[d]?.activeCalories ?? 0) }))
+      .filter((p) => p.val > 0);
+    renderLineChart($("dailyCalChart"), calPts, {
+      color: "#e67e22",
+      fill: "rgba(230, 126, 34, .11)",
+      unit: " 千卡",
+      onlyMaxLabel: calRangeDays > 7,
+      emptyText: "暂无卡路里历史，点击上方「立即同步」拉取云端数据",
+    });
+    if (calPts.length) {
+      const avg = Math.round(calPts.reduce((a, p) => a + p.val, 0) / calPts.length);
+      const maxP = calPts.reduce((a, b) => (b.val > a.val ? b : a), calPts[0]);
+      $("dailyCalFoot").textContent = `近 ${calPts.length} 天 · 日均 ${fmt(avg)} 千卡 · 最高 ${fmt(maxP.val)} 千卡 (${maxP.date.slice(5)})`;
+    } else {
+      $("dailyCalFoot").textContent = "点击上方「立即同步」拉取云端近 30 天卡路里";
+    }
+
+    // 3. 近 7 天睡眠堆叠柱状图（单柱内深睡/浅睡/REM 分色）
+    const slpEl = $("sleepHistChart");
+    const sh = (health?.sleepHistory || []).slice(0, 7).reverse();
+    if (!sh.length) {
+      slpEl.innerHTML = '<div class="chart-empty">暂无近 7 天睡眠记录</div>';
+      $("sleepHistFoot").textContent = "点击上方「立即同步」拉取近 7 晚睡眠结构";
+    } else {
+      const W = 380, H = 140, top = 18, bot = 114;
+      const maxMin = Math.max(480, ...sh.map((s) => Number(s.total || 0)));
+      const slot = W / Math.max(sh.length, 5);
+      const offsetX = (W - slot * sh.length) / 2;
+      let bars = `<line x1="8" y1="${bot}" x2="${W - 8}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
+      sh.forEach((s, i) => {
+        const bw = Math.min(32, slot - 16);
+        const x = offsetX + i * slot + (slot - bw) / 2;
+        const total = Number(s.total || 0);
+        const deep = Number(s.deep || 0), light = Number(s.light || 0), rem = Number(s.rem || 0);
+        const sumParts = deep + light + rem;
+        const totalH = Math.max(6, (total / maxMin) * (bot - top));
+        let curY = bot;
+        if (sumParts > 0) {
+          for (const [k, m] of [["deep", deep], ["light", light], ["rem", rem]]) {
+            if (m <= 0) continue;
+            const segH = (m / sumParts) * totalH;
+            curY -= segH;
+            bars += `<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, segH).toFixed(1)}" fill="${SLEEP_COLORS[k]}"><title>${s.date || ''} 总 ${fmtMinutes(total)}（深睡 ${deep}分 / 浅睡 ${light}分 / REM ${rem}分）</title></rect>`;
+          }
+        } else {
+          bars += `<rect x="${x.toFixed(1)}" y="${(bot - totalH).toFixed(1)}" width="${bw.toFixed(1)}" height="${totalH.toFixed(1)}" rx="4" fill="#9a8ef2"><title>${s.date || ''} 总 ${fmtMinutes(total)}</title></rect>`;
+        }
+        bars += `<text x="${(x + bw / 2).toFixed(1)}" y="${(bot - totalH - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#6f655b">${(total / 60).toFixed(1)}h</text>`;
+        bars += `<text x="${(x + bw / 2).toFixed(1)}" y="131" text-anchor="middle" font-size="9.5" fill="#6f655b">${(s.date || "").slice(5)}</text>`;
+      });
+      slpEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
+      const avgMin = Math.round(sh.reduce((a, s) => a + Number(s.total || 0), 0) / sh.length);
+      $("sleepHistFoot").textContent = `近 ${sh.length} 晚平均睡眠 ${fmtMinutes(avgMin)}`;
+    }
+
+    // 4. 近 24 小时步数 + 心率（滚动 24 小时，末尾为当前小时）
+    const hourlyEl = $("hourlyChart");
+    let rows = Array.isArray(health?.hourly24) && health.hourly24.length === 24 ? health.hourly24 : [];
+    if (!rows.length && health?.hourly) {
+      const now = new Date();
+      now.setMinutes(0, 0, 0);
+      const start = new Date(now.getTime() - 23 * 3600000);
+      rows = [];
+      for (let i = 0; i < 24; i++) {
+        const d = new Date(start.getTime() + i * 3600000);
+        const dKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const hIdx = d.getHours();
+        const dayArr = health.hourly[dKey];
+        const src = Array.isArray(dayArr) && dayArr.length === 24 ? dayArr[hIdx] : null;
+        rows.push(src ? { ...src, date: dKey, h: hIdx } : { date: dKey, h: hIdx, steps: 0, hr: null });
+      }
+    }
+    const activeHours = rows.filter((r) => (r.steps || 0) > 0 || r.hr != null);
+    if (!activeHours.length) {
+      hourlyEl.innerHTML = '<div class="chart-empty">暂无近 24 小时分时明细，请点击「立即同步」拉取数据</div>';
+      $("hourlyFoot").textContent = "同步后显示过去 24 小时每小时步数与心率";
+    } else {
+      const W = 380, H = 132, top = 12, bot = 108;
+      const maxSteps = Math.max(200, ...rows.map((r) => r.steps || 0));
+      const hrs = rows.map((r) => r.hr).filter((v) => v != null);
+      const hrMin = hrs.length ? Math.min(...hrs) : 50;
+      const hrMax = hrs.length ? Math.max(...hrs) : 110;
+      const hrSpan = Math.max(10, hrMax - hrMin);
+      const stepW = W / 24;
+      let bars = "", linePts = [];
+      rows.forEach((r, i) => {
+        const x = i * stepW + 2;
+        const bw = Math.max(4, stepW - 4);
+        const bh = Math.max(r.steps ? 3 : 0, ((r.steps || 0) / maxSteps) * (bot - top));
+        const y = bot - bh;
+        const hStr = `${String(r.h ?? i).padStart(2, "0")}:00`;
+        const dPrefix = r.date ? `${r.date.slice(5)} ` : "";
+        bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${r.steps ? '#ff8a3c' : '#efe7dd'}"><title>${dPrefix}${hStr}  ${fmt(r.steps)} 步${r.hr ? ' · ' + r.hr + ' bpm' : ''}</title></rect>`;
+        if (r.hr != null) {
+          const cx = x + bw / 2;
+          const cy = top + (1 - (r.hr - hrMin) / hrSpan) * (bot - top - 14);
+          linePts.push(`${cx.toFixed(1)},${cy.toFixed(1)}`);
+        }
+      });
+      const ticks = [0, 6, 12, 18, 23].map((idx) => {
+        const hLabel = String(rows[idx]?.h ?? idx).padStart(2, "0") + "时";
+        return `<text x="${(idx * stepW + stepW / 2).toFixed(1)}" y="125" text-anchor="middle" font-size="9.5" fill="#8b7f73">${hLabel}</text>`;
+      }).join("");
+      const hrPoly = linePts.length >= 2 ? `<polyline fill="none" stroke="#ff554b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${linePts.join(" ")}"/>` : "";
+      hourlyEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}${hrPoly}${ticks}</svg>`;
+      const totalSt = rows.reduce((a, r) => a + (r.steps || 0), 0);
+      $("hourlyFoot").textContent = `近 24 小时明细累计 ${fmt(totalSt)} 步 · 有记录 ${activeHours.length} 个小时`;
+    }
+
+    // 5. 静息心率 & 日心率区间（7天 / 30天）
+    const rhrEl = $("rhrChart");
+    const rhrPts = allDates.slice(-rhrRangeDays)
+      .map((d) => ({
+        date: d,
+        rhr: daily[d]?.hrResting != null ? Number(daily[d].hrResting) : null,
+        min: daily[d]?.hrMin != null ? Number(daily[d].hrMin) : null,
+        max: daily[d]?.hrMax != null ? Number(daily[d].hrMax) : null,
+      }))
+      .filter((p) => p.rhr != null && p.rhr > 20);
+    if (!rhrPts.length) {
+      rhrEl.innerHTML = '<div class="chart-empty">暂无静息心率历史，点击上方「立即同步」拉取</div>';
+      $("rhrFoot").textContent = "静息心率折线与每日最低–最高心率区间";
+    } else {
+      const W = 380, H = 142, padL = 18, padR = 16, top = 20, bot = 114;
+      const allV = [];
+      rhrPts.forEach((p) => { allV.push(p.rhr); if (p.min) allV.push(p.min); if (p.max) allV.push(p.max); });
+      const lo = Math.max(35, Math.min(...allV) - 6);
+      const hi = Math.max(lo + 20, Math.max(...allV) + 6);
+      const mapY = (v) => bot - ((v - lo) / (hi - lo)) * (bot - top);
+      const n = rhrPts.length;
+      const coords = rhrPts.map((p, i) => ({
+        x: n === 1 ? W / 2 : padL + (i * (W - padL - padR)) / (n - 1),
+        y: mapY(p.rhr),
+        yMin: p.min ? mapY(p.min) : null,
+        yMax: p.max ? mapY(p.max) : null,
+        ...p,
+      }));
+      let svg = `<line x1="${padL}" y1="${bot}" x2="${W - padR}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
+      // 日心率区间竖线
+      coords.forEach((c) => {
+        if (c.yMin != null && c.yMax != null) {
+          svg += `<line x1="${c.x.toFixed(1)}" y1="${c.yMax.toFixed(1)}" x2="${c.x.toFixed(1)}" y2="${c.yMin.toFixed(1)}" stroke="rgba(255, 85, 75, .24)" stroke-width="${n > 14 ? 4 : 7}" stroke-linecap="round"><title>${c.date}: 静息 ${c.rhr} bpm · 日区间 ${c.min}–${c.max} bpm</title></line>`;
+        }
+      });
+      // 静息心率折线
+      let pathD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+      for (let i = 1; i < coords.length; i++) {
+        const p0 = coords[i - 1], p1 = coords[i], cx = (p0.x + p1.x) / 2;
+        pathD += ` C ${cx.toFixed(1)} ${p0.y.toFixed(1)}, ${cx.toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+      }
+      svg += `<path d="${pathD}" fill="none" stroke="#ff554b" stroke-width="2.1" stroke-linecap="round"/>`;
+      let maxIdx = 0;
+      for (let i = 1; i < coords.length; i++) if (coords[i].rhr > coords[maxIdx].rhr) maxIdx = i;
+      const compact = rhrRangeDays > 7;
+      coords.forEach((c, i) => {
+        const isMax = i === maxIdx;
+        svg += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${compact ? (isMax ? 3.5 : 2) : 3.1}" fill="${isMax ? '#ff554b' : '#fff'}" stroke="#ff554b" stroke-width="1.7"><title>${c.date}: 静息 ${c.rhr} bpm${c.min && c.max ? ' · 区间 ' + c.min + '–' + c.max : ''}</title></circle>`;
+        if (!compact) {
+          svg += `<text x="${c.x.toFixed(1)}" y="${(c.y - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isMax ? 700 : 500}" fill="${isMax ? '#c2382d' : '#6f655b'}">${c.rhr}</text>`;
+        } else if (isMax) {
+          const anchor = c.x < 65 ? "start" : c.x > W - 65 ? "end" : "middle";
+          svg += `<text x="${c.x.toFixed(1)}" y="${Math.max(11, c.y - 8).toFixed(1)}" text-anchor="${anchor}" font-size="10" font-weight="700" fill="#c2382d">最高静息 ${c.rhr}</text>`;
+        }
+      });
+      const ticks = !compact ? coords.map((_, i) => i) : Array.from(new Set([0, Math.floor((n - 1) * 0.25), Math.floor((n - 1) * 0.5), Math.floor((n - 1) * 0.75), n - 1]));
+      ticks.forEach((idx) => {
+        const c = coords[idx];
+        if (c) svg += `<text x="${c.x.toFixed(1)}" y="133" text-anchor="middle" font-size="9.5" fill="#7c7064">${c.date.slice(5)}</text>`;
+      });
+      rhrEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+      const avgR = Math.round(rhrPts.reduce((a, p) => a + p.rhr, 0) / rhrPts.length);
+      const minR = Math.min(...rhrPts.map((p) => p.rhr)), maxR = Math.max(...rhrPts.map((p) => p.rhr));
+      $("rhrFoot").textContent = `近 ${rhrPts.length} 天静息均值 ${avgR} bpm · 波动 ${minR}–${maxR} bpm（淡柱为当日全天区间）`;
+    }
+
+    // 6. 血氧 SpO2 趋势（7天 / 30天）
+    const spo2El = $("spo2TrendChart");
+    const spo2Pts = allDates.slice(-spo2RangeDays)
+      .map((d) => ({
+        date: d,
+        avg: daily[d]?.spo2Avg != null ? Number(daily[d].spo2Avg) : null,
+        min: daily[d]?.spo2Min != null ? Number(daily[d].spo2Min) : null,
+      }))
+      .filter((p) => p.avg != null && p.avg >= 70);
+    if (!spo2Pts.length) {
+      spo2El.innerHTML = '<div class="chart-empty">暂无血氧趋势数据</div>';
+      $("spo2TrendFoot").textContent = "每日血氧均值与最低值（虚线为 95% 参考线）";
+    } else {
+      const W = 380, H = 142, padL = 18, padR = 16, top = 20, bot = 114;
+      const mins = spo2Pts.map((p) => p.min ?? p.avg);
+      const lo = Math.min(90, Math.min(...mins) - 2);
+      const hi = 100.5;
+      const mapY = (v) => bot - ((v - lo) / (hi - lo)) * (bot - top);
+      const n = spo2Pts.length;
+      const coords = spo2Pts.map((p, i) => ({
+        x: n === 1 ? W / 2 : padL + (i * (W - padL - padR)) / (n - 1),
+        y: mapY(p.avg),
+        yMin: p.min != null ? mapY(p.min) : null,
+        ...p,
+      }));
+      const y95 = mapY(95);
+      let svg = `<line x1="${padL}" y1="${bot}" x2="${W - padR}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
+      svg += `<line x1="${padL}" y1="${y95.toFixed(1)}" x2="${W - padR}" y2="${y95.toFixed(1)}" stroke="#1976d2" stroke-dasharray="3 4" stroke-opacity=".42"/>`;
+      svg += `<text x="${W - padR}" y="${(y95 - 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#6f8ca6">95%</text>`;
+      let pathD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+      for (let i = 1; i < coords.length; i++) {
+        const p0 = coords[i - 1], p1 = coords[i], cx = (p0.x + p1.x) / 2;
+        pathD += ` C ${cx.toFixed(1)} ${p0.y.toFixed(1)}, ${cx.toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+      }
+      svg += `<path d="${pathD} L ${coords[n - 1].x.toFixed(1)} ${bot} L ${coords[0].x.toFixed(1)} ${bot} Z" fill="rgba(30, 136, 229, .09)"/>`;
+      svg += `<path d="${pathD}" fill="none" stroke="#1e88e5" stroke-width="2.1" stroke-linecap="round"/>`;
+      let minIdx = 0;
+      for (let i = 1; i < coords.length; i++) if ((coords[i].min ?? coords[i].avg) < (coords[minIdx].min ?? coords[minIdx].avg)) minIdx = i;
+      const compact = spo2RangeDays > 7;
+      coords.forEach((c, i) => {
+        if (c.yMin != null) {
+          svg += `<circle cx="${c.x.toFixed(1)}" cy="${c.yMin.toFixed(1)}" r="2.2" fill="rgba(30, 136, 229, .38)"><title>${c.date}: 最低血氧 ${c.min}%</title></circle>`;
+        }
+        svg += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${compact ? 2.2 : 3}" fill="#fff" stroke="#1e88e5" stroke-width="1.7"><title>${c.date}: 均值 ${c.avg}%${c.min ? ' · 最低 ' + c.min + '%' : ''}</title></circle>`;
+        if (!compact) {
+          svg += `<text x="${c.x.toFixed(1)}" y="${(c.y - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#4b647c">${c.avg}%</text>`;
+        } else if (i === minIdx) {
+          const lowVal = c.min ?? c.avg;
+          const anchor = c.x < 65 ? "start" : c.x > W - 65 ? "end" : "middle";
+          svg += `<text x="${c.x.toFixed(1)}" y="${Math.min(bot - 4, (c.yMin ?? c.y) + 12).toFixed(1)}" text-anchor="${anchor}" font-size="9.5" font-weight="700" fill="#1565c0">最低 ${lowVal}%</text>`;
+        }
+      });
+      const ticks = !compact ? coords.map((_, i) => i) : Array.from(new Set([0, Math.floor((n - 1) * 0.25), Math.floor((n - 1) * 0.5), Math.floor((n - 1) * 0.75), n - 1]));
+      ticks.forEach((idx) => {
+        const c = coords[idx];
+        if (c) svg += `<text x="${c.x.toFixed(1)}" y="133" text-anchor="middle" font-size="9.5" fill="#7c7064">${c.date.slice(5)}</text>`;
+      });
+      spo2El.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+      const avgAll = (spo2Pts.reduce((a, p) => a + p.avg, 0) / spo2Pts.length).toFixed(1);
+      const minAll = Math.min(...mins);
+      $("spo2TrendFoot").textContent = `近 ${spo2Pts.length} 天均值 ${avgAll}% · 最低下探 ${minAll}%（淡蓝点为当日最低）`;
+    }
+
+    // 7. 中高强度运动 & 心率区间（7天 / 30天）
+    const zoneEl = $("zoneChart");
+    const zonePts = allDates.slice(-zoneRangeDays).map((d) => {
+      const r = daily[d] || {};
+      const z = r.hrZones || {};
+      const warmUp = Number(z.warmUp || 0);
+      const fatBurn = Number(z.fatBurn || 0);
+      const aerobic = Number(z.aerobic || 0);
+      const anaerobic = Number(z.anaerobic || 0) + Number(z.extreme || 0);
+      const intensity = Number(r.intensityMin || 0);
+      const totalZone = warmUp + fatBurn + aerobic + anaerobic;
+      return { date: d, warmUp, fatBurn, aerobic, anaerobic, intensity, total: totalZone || intensity };
+    }).filter((p) => p.total > 0);
+    if (!zonePts.length) {
+      zoneEl.innerHTML = '<div class="chart-empty">暂无心率区间与中高强度记录，点击上方「立即同步」拉取</div>';
+      $("zoneFoot").textContent = "同步云端数据后展示每日心率区间分布与中高强度分钟数";
+    } else {
+      const W = 380, H = 140, top = 18, bot = 114;
+      const maxM = Math.max(30, ...zonePts.map((p) => p.total));
+      const n = zonePts.length;
+      const slot = W / Math.max(n, 5);
+      const offsetX = (W - slot * n) / 2;
+      const compact = zoneRangeDays > 7;
+      let maxIdx = 0;
+      for (let i = 1; i < n; i++) if (zonePts[i].total > zonePts[maxIdx].total) maxIdx = i;
+      let bars = `<line x1="8" y1="${bot}" x2="${W - 8}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
+      zonePts.forEach((p, i) => {
+        const bw = compact ? Math.max(5, slot - 3) : Math.min(30, slot - 16);
+        const x = offsetX + i * slot + (slot - bw) / 2;
+        const totalH = Math.max(4, (p.total / maxM) * (bot - top));
+        let curY = bot;
+        const sumZ = p.warmUp + p.fatBurn + p.aerobic + p.anaerobic;
+        const tip = `${p.date}: 热身 ${p.warmUp}分 · 燃脂 ${p.fatBurn}分 · 有氧 ${p.aerobic}分 · 无氧 ${p.anaerobic}分${p.intensity ? ' · 中高强度 ' + p.intensity + '分' : ''}`;
+        if (sumZ > 0) {
+          for (const [col, val] of [["#59b6ff", p.warmUp], ["#1fa99a", p.fatBurn], ["#ff8a3c", p.aerobic], ["#e5484d", p.anaerobic]]) {
+            if (val <= 0) continue;
+            const sh = (val / sumZ) * totalH;
+            curY -= sh;
+            bars += `<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.2, sh).toFixed(1)}" fill="${col}"><title>${tip}</title></rect>`;
+          }
+        } else {
+          bars += `<rect x="${x.toFixed(1)}" y="${(bot - totalH).toFixed(1)}" width="${bw.toFixed(1)}" height="${totalH.toFixed(1)}" rx="3" fill="#ff8a3c"><title>${tip}</title></rect>`;
+        }
+        if (!compact) {
+          bars += `<text x="${(x + bw / 2).toFixed(1)}" y="${(bot - totalH - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#6f655b">${p.total}m</text>`;
+        } else if (i === maxIdx) {
+          const cx = x + bw / 2;
+          const anchor = cx < 65 ? "start" : cx > W - 65 ? "end" : "middle";
+          bars += `<text x="${cx.toFixed(1)}" y="${Math.max(11, bot - totalH - 5).toFixed(1)}" text-anchor="${anchor}" font-size="9.5" font-weight="700" fill="#b54f08">最高 ${p.total}分</text>`;
+        }
+      });
+      const ticks = !compact ? zonePts.map((_, i) => i) : Array.from(new Set([0, Math.floor((n - 1) * 0.25), Math.floor((n - 1) * 0.5), Math.floor((n - 1) * 0.75), n - 1]));
+      ticks.forEach((idx) => {
+        const cx = offsetX + idx * slot + slot / 2;
+        if (zonePts[idx]) bars += `<text x="${cx.toFixed(1)}" y="131" text-anchor="middle" font-size="9.5" fill="#7c7064">${zonePts[idx].date.slice(5)}</text>`;
+      });
+      zoneEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
+      const sumIntensity = zonePts.reduce((a, p) => a + p.intensity, 0);
+      const sumFat = zonePts.reduce((a, p) => a + p.fatBurn + p.aerobic + p.anaerobic, 0);
+      $("zoneFoot").textContent = `近 ${zonePts.length} 天累计中高强度 ${fmt(sumIntensity)} 分钟 · 燃脂及以上 ${fmt(sumFat)} 分钟`;
+    }
+
+    // 8. 体重变化曲线（近 60 天，无数据时自动隐藏）
+    const wCard = $("weightCard");
+    const wList = Array.isArray(health?.weight) ? health.weight.filter((w) => Number(w.weight) > 20) : [];
+    if (!wList.length) {
+      if (wCard) wCard.hidden = true;
+    } else {
+      if (wCard) wCard.hidden = false;
+      const wEl = $("weightChart");
+      const W = 380, H = 142, padL = 18, padR = 16, top = 22, bot = 114;
+      const vals = wList.map((w) => Number(w.weight));
+      const lo = Math.min(...vals) - 1.2;
+      const hi = Math.max(lo + 2.4, Math.max(...vals) + 1.2);
+      const n = wList.length;
+      const coords = wList.map((w, i) => ({
+        x: n === 1 ? W / 2 : padL + (i * (W - padL - padR)) / (n - 1),
+        y: bot - ((Number(w.weight) - lo) / (hi - lo)) * (bot - top),
+        ...w,
+      }));
+      let svg = `<line x1="${padL}" y1="${bot}" x2="${W - padR}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
+      let pathD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+      for (let i = 1; i < coords.length; i++) {
+        const p0 = coords[i - 1], p1 = coords[i], cx = (p0.x + p1.x) / 2;
+        pathD += ` C ${cx.toFixed(1)} ${p0.y.toFixed(1)}, ${cx.toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+      }
+      svg += `<path d="${pathD} L ${coords[n - 1].x.toFixed(1)} ${bot} L ${coords[0].x.toFixed(1)} ${bot} Z" fill="rgba(14, 159, 141, .10)"/>`;
+      svg += `<path d="${pathD}" fill="none" stroke="#0e9f8d" stroke-width="2.1" stroke-linecap="round"/>`;
+      const compact = n > 8;
+      coords.forEach((c, i) => {
+        const isLast = i === n - 1;
+        svg += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${isLast ? 3.8 : 2.6}" fill="${isLast ? '#0e9f8d' : '#fff'}" stroke="#0e9f8d" stroke-width="1.8"><title>${c.date}: ${c.weight} kg${c.bmi ? ' (BMI ' + c.bmi + ')' : ''}</title></circle>`;
+        if (!compact || isLast) {
+          const anchor = c.x < 55 ? "start" : c.x > W - 55 ? "end" : "middle";
+          svg += `<text x="${c.x.toFixed(1)}" y="${Math.max(12, c.y - 8).toFixed(1)}" text-anchor="${anchor}" font-size="9.5" font-weight="${isLast ? 700 : 500}" fill="${isLast ? '#05685d' : '#6f655b'}">${c.weight}kg</text>`;
+        }
+      });
+      const ticks = !compact ? coords.map((_, i) => i) : Array.from(new Set([0, Math.floor((n - 1) * 0.5), n - 1]));
+      ticks.forEach((idx) => {
+        const c = coords[idx];
+        if (c) svg += `<text x="${c.x.toFixed(1)}" y="133" text-anchor="middle" font-size="9.5" fill="#7c7064">${c.date.slice(5)}</text>`;
+      });
+      wEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+      const first = wList[0], last = wList[n - 1];
+      const diff = (Number(last.weight) - Number(first.weight)).toFixed(1);
+      $("weightMeta").textContent = `最新 ${last.weight} kg${last.bmi ? " · BMI " + last.bmi : ""}`;
+      $("weightFoot").textContent = `近 60 天共 ${n} 次记录 · 较初期 ${Number(diff) >= 0 ? "+" : ""}${diff} kg`;
+    }
+  }
+
+  function checkHrAlert(hr, threshold, streaming) {
+    if (!streaming || !threshold || threshold <= 0 || typeof hr !== "number" || hr < threshold) return;
+    const now = Date.now();
+    if (now - lastHrAlertAt < 60000) return;
+    lastHrAlertAt = now;
+    toast(`高心率提醒：当前心率 ${hr} bpm（已达阈值 ${threshold}）`, 4200);
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification("小米手环 · 高心率提醒", { body: `当前实时心率 ${hr} bpm，超过设定阈值 ${threshold} bpm` });
+      } catch (_) {}
+    }
   }
 
   // ────────────────────────── render
   function render(s) {
     state = s;
-    const dev = s.device || {}, rt = s.realtime || {};
+    const dev = s.device || {}, rt = s.realtime || {}, sets = s.settings || FALLBACK_STATE.settings;
+    const cfg = s.config || FALLBACK_STATE.config;
+    const goal = Number(sets.stepGoal || 8000);
     const connected = !!s.connected, busy = !!s.busy;
 
     // header status
     const pill = $("statusPill");
     const pstate = busy ? "busy" : connected ? "live" : "cache";
     pill.dataset.state = pstate;
-    $("statusText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? "已连接" : "缓存数据";
+    const batt = Number(dev.battery || 0);
+    const battSuffix = batt > 0 ? ` · ${batt}%` : "";
+    $("statusText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? `已连接${battSuffix}` : (s.reconnecting ? "重连中…" : "缓存数据");
     const stDisc = $("stDisconnect"), stConn = $("stConnect"), stPairM = $("stPair");
     if (stDisc) stDisc.hidden = !connected;
     if (stConn) stConn.hidden = connected;
     if (stPairM) stPairM.hidden = connected;
     const statusMenuEl = $("statusMenu");
     if (statusMenuEl) statusMenuEl.dataset.mode = connected ? "online" : "offline";
-    const stHeadTitle = $("stHeadTitle"), stHeadSub = $("stHeadSub");
-    if (stHeadTitle) stHeadTitle.textContent = connected ? "手环已连接" : "手环未连接";
-    if (stHeadSub) stHeadSub.textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : "当前显示的是缓存数据";
+    $("stHeadTitle").textContent = connected ? `手环已连接${battSuffix}` : "手环未连接";
+    $("stHeadSub").textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : (s.reconnecting ? "正在后台尝试自动重连…" : "当前显示的是缓存数据");
     if (busy && statusMenuOpen) setStatusMenu(false);
 
     // home numbers
     const steps = Number(rt.steps || 0);
-    const p = Math.max(0, Math.min(1, steps / GOAL));
+    const todayH = s.health?.today || null;
+    const p = Math.max(0, Math.min(1, steps / Math.max(1, goal)));
     $("stepsRing").style.setProperty("--p", p.toFixed(4));
     $("stepsNum").textContent = fmt(steps);
+    $("goalNum").textContent = fmt(goal);
     $("heroBar").style.width = (p * 100).toFixed(1) + "%";
-    $("stepsLeft").textContent = steps >= GOAL ? "今日目标已达成 ✓" : `还差 ${fmt(Math.max(0, GOAL - steps))} 步`;
+    $("stepsLeft").textContent = steps >= goal ? "今日目标已达成 ✓" : `还差 ${fmt(Math.max(0, goal - steps))} 步`;
     $("caloriesNum").textContent = fmt(rt.calories);
-    $("batteryNum").textContent = fmt(dev.battery ?? 0);
-    $("standNum").textContent = fmt(rt.standingHours);
+    // 步行距离：优先用当日真实 distance，若实时步数已超过汇总步数则按步幅平滑推算
+    let distM = Number(todayH?.distance || 0);
+    const refSteps = Number(todayH?.steps || 0);
+    if (steps > 0) {
+      if (distM > 0 && refSteps > 0) {
+        if (steps > refSteps) distM = Math.round(distM * (steps / refSteps));
+      } else {
+        distM = Math.round(steps * 0.7);
+      }
+    }
+    $("distanceNum").textContent = (distM / 1000).toFixed(1);
+    const intensityMin = todayH?.intensityMin;
+    $("intensityNum").textContent = intensityMin != null ? fmt(intensityMin) : "--";
 
     const hr = rt.heartRate;
     const hasHr = typeof hr === "number" && hr > 10;
     $("hrNum").textContent = hasHr ? String(hr) : "--";
     const streaming = !!s.streaming;
     const hrBusy = busy && /心率|实时流/.test(s.busyLabel || "");
-    // 心率变化很快时，记录界面最近一次看到新值的时间（秒级），让刷新感跟手环一致
     if (streaming && hasHr && !busy) {
-      const key = String(hr) + "|" + String(rt.hrTime || "");
+      const key = String(hr) + "|" + String(rt.lastRealtimeAt || rt.hrTime || "");
       if (key !== lastHrSeen) { lastHrSeen = key; lastHrChangeAt = new Date(); }
+      checkHrAlert(hr, Number(sets.hrAlertMax || 0), streaming);
     } else if (!streaming) {
       lastHrSeen = null; lastHrChangeAt = null;
     }
@@ -240,46 +839,68 @@
     else if (streaming) hrNote.textContent = hasHr ? `实时流推送中 · 最近心率 ${lastHrChangeAt ? fmtClock(lastHrChangeAt) : (rt.hrTime || "刚刚")}` : "实时流运行中，等待手环推送心率（约 15 秒）";
     else if (connected) hrNote.textContent = hasHr ? `最近测量 ${rt.hrTime || "--:--"} · 点「开启实时流」持续更新` : "点「开启实时流」开始持续测量";
     else hrNote.textContent = hasHr ? `最近一次实时测量（${rt.hrTime || s.lastSync}）` : "连接后测量实时心率";
-    sparkline(s.hrHistory || (hasHr ? [hr] : []));
+    sparkline(s.hrHistory || (hasHr ? [{ t: rt.hrTime || "", v: hr }] : []));
 
     $("heroSync").textContent = `${connected ? "实时" : "缓存"} · ${s.lastSync || "--:--"}`;
 
+    // spo2 & sleep & trends
+    const latestSlp = (s.health && s.health.sleep) || s.sleep || null;
+    renderSpo2(s.health?.today || null, latestSlp);
+    renderSleep(latestSlp);
+    renderTrends(s.health || {}, goal);
+
     // buttons
-    const setBtn = (id, text) => { const b = $(id); if (b) b.textContent = text; };
-    const connectLabel = connected ? "断开连接" : (busy ? "连接中…" : "连接手环");
-    for (const id of ["btnConnect", "btnConnect2"]) {
-      const b = $(id); if (!b) continue;
-      b.textContent = connectLabel;
-      b.classList.toggle("is-live", connected);
-      if (!connected) b.disabled = busy;
+    const c2 = $("btnConnect2");
+    if (c2) {
+      c2.textContent = connected ? "断开连接" : (busy ? "连接中…" : "连接手环");
+      c2.classList.toggle("is-live", connected);
+      c2.disabled = !connected && busy;
     }
-    // 首页底部只保留实时流/同步时间；连接相关操作已移到右上角状态下拉菜单
     const homeActions = $("homeActions");
     if (homeActions) homeActions.style.display = connected ? "" : "none";
-    for (const id of ["btnHr", "btnTime"]) { const b = $(id); if (b) b.style.display = connected ? "" : "none"; }
     const hrLabel = hrBusy ? "处理中…" : streaming ? "停止实时流" : "开启实时流";
     for (const id of ["btnHr", "btnHr2"]) { const b = $(id); if (!b) continue; b.textContent = hrLabel; b.disabled = !connected || busy; }
-    for (const id of ["btnTime", "btnTime2"]) { const b = $(id); if (!b) continue; b.disabled = !connected || busy; }
+    for (const id of ["btnTime2", "btnFindBand"]) { const b = $(id); if (!b) continue; b.disabled = !connected || busy; }
     const healthBusy = busy && /健康|睡眠/.test(s.busyLabel || "");
-    const healthLabel = healthBusy ? (s.busyLabel || "正在同步健康数据…") : connected ? "同步健康数据（睡眠 / 步数 / 心率）" : "同步睡眠数据（来自小米云端）";
-    for (const id of ["btnHealth", "btnHealth2"]) { const b = $(id); if (!b) continue; b.textContent = healthLabel; b.disabled = busy; }
-
-    renderSleep((s.health && s.health.sleep) || s.sleep || null);
+    const btnHHome = $("btnHealthHome");
+    if (btnHHome) { btnHHome.textContent = healthBusy ? "同步中…" : "同步健康数据"; btnHHome.disabled = busy; }
+    const btnH2 = $("btnHealth2");
+    if (btnH2) {
+      btnH2.textContent = healthBusy ? (s.busyLabel || "正在同步健康数据…") : connected ? "同步健康数据（睡眠 / 步数 / 心率）" : "同步睡眠数据（来自小米云端）";
+      btnH2.disabled = busy;
+    }
+    const btnSleepRef = $("btnSleepRefresh");
+    if (btnSleepRef) btnSleepRef.disabled = busy;
 
     // device view
-    $("specName").textContent = dev.name || "Xiaomi Smart Band 11";
+    const devName = dev.name || "Xiaomi Smart Band";
+    $("deviceHeroName").textContent = devName;
+    $("deviceAddr").textContent = dev.address || cfg.address || "未配置 MAC 地址（请在下方配置）";
+    $("specName").textContent = devName;
     $("specModel").textContent = dev.model || "—";
     $("specFw").textContent = dev.firmware || "—";
     $("specSn").textContent = dev.serial || "—";
     $("specBatt").textContent = `${fmt(dev.battery ?? 0)}%`;
     $("specSync").textContent = `${s.lastSync || "--:--"}${s.timeSynced ? " · 时间已同步" : ""}`;
-    const addrEl = document.querySelector(".device-addr");
-    if (addrEl) addrEl.textContent = dev.address || "--:--:--:--:--:--";
     const ds = $("deviceState");
     ds.dataset.state = pstate;
-    $("deviceStateText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? (streaming ? "已连接 · 实时流运行中" : "已连接 · 实时读取") : "未连接 · 显示缓存数据";
+    $("deviceStateText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? (streaming ? "已连接 · 实时流运行中" : "已连接 · 实时读取") : (s.reconnecting ? "断开 · 自动重连中…" : "未连接 · 显示缓存数据");
 
-    // log
+    // hydrate settings & config inputs once so we don't clobber typing
+    if (!settingsHydrated && s.settings) {
+      settingsHydrated = true;
+      $("setStepGoal").value = String(goal);
+      $("setAutoSyncTime").checked = !!sets.autoSyncTime;
+      $("setAutoReconnect").checked = !!sets.autoReconnect;
+      $("setHrAlert").value = String(sets.hrAlertMax || 0);
+    }
+    $("cfgBadge").textContent = cfg.hasKey && cfg.address ? "已配置" : "需配置";
+    if (!configHydrated && s.config) {
+      configHydrated = true;
+      $("cfgAddr").value = cfg.address || "";
+      if (cfg.keyPreview) $("cfgKey").placeholder = `已配置 (${cfg.keyPreview})，留空不修改`;
+    }
+
     renderLog(s.log || [], false);
   }
 
@@ -288,69 +909,134 @@
     try {
       const r = await fetch("/api/state", { cache: "no-store" });
       if (!r.ok) throw new Error("bad status " + r.status);
-      const s = await r.json();
-      render(s);
-    } catch (e) {
-      // 保留上一份状态；首次失败切到 fallback
+      render(await r.json());
+    } catch (_) {
       if (!pollTimer) render(FALLBACK_STATE);
     }
   }
 
-  async function post(path, okMsg) {
+  async function post(path, okMsg, bodyObj = {}) {
     try {
-      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bodyObj) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
       if (okMsg) toast(okMsg);
       poll();
+      return j;
     } catch (e) {
-      toast(`操作失败：${e.message || e}`);
+      toast(`操作失败：${e.message || e}`, 3200);
+      return null;
     }
   }
 
   function bindActions() {
+    const syncHealth = () => {
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+      toast(state.connected ? "正在同步手环与云端近 30 天健康数据…" : "正在同步小米云端近 30 天历史数据…", 3000);
+      post("/api/sync-health", null, { days: 30 });
+    };
+    const bindSeg = (id, setter) => {
+      const seg = $(id);
+      if (!seg) return;
+      seg.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const days = Number(btn.dataset.days || 7);
+          setter(days);
+          seg.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+          lastTrendsKey = "";
+          renderTrends(state.health || {}, Number(state.settings?.stepGoal || 8000));
+        });
+      });
+    };
+    bindSeg("stepsRangeSeg", (d) => { stepsRangeDays = d; });
+    bindSeg("calRangeSeg", (d) => { calRangeDays = d; });
+    bindSeg("rhrRangeSeg", (d) => { rhrRangeDays = d; });
+    bindSeg("spo2RangeSeg", (d) => { spo2RangeDays = d; });
+    bindSeg("zoneRangeSeg", (d) => { zoneRangeDays = d; });
     const connect = () => {
       if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
       if (state.connected) post("/api/disconnect", "正在断开…");
-      else { toast("正在直接重连（不会删除配对）；首次配对请点「新连接 / 重新匹配」", 3600); post("/api/connect"); }
+      else { toast("正在直接重连（不会删除配对）", 3200); post("/api/connect"); }
     };
-    for (const id of ["btnConnect", "btnConnect2"]) { const b = $(id); if (b) b.addEventListener("click", connect); }
+    $("btnConnect2")?.addEventListener("click", connect);
     for (const id of ["btnHr", "btnHr2"]) {
-      const b = $(id);
-      if (b) b.addEventListener("click", () => {
+      $(id)?.addEventListener("click", () => {
         if (state.busy) { toast(state.busyLabel || "正在处理中"); return; }
         if (state.streaming) { toast("已停止实时流", 1800); post("/api/stop-stream"); return; }
         toast("已开启持续实时流：约 15 秒出心率，之后持续推送…", 3200);
         post("/api/heartbeat");
       });
     }
-    for (const id of ["btnTime", "btnTime2"]) {
-      const b = $(id);
-      if (b) b.addEventListener("click", () => post("/api/sync-time", "已发送时间同步命令"));
+    $("btnTime2")?.addEventListener("click", () => post("/api/sync-time", "已发送时间同步命令"));
+    $("btnFindBand")?.addEventListener("click", () => post("/api/find-band", "已发送查找手环指令（手环将震动）", { start: true }));
+    for (const id of ["btnHealthHome", "btnHealth2", "btnSleepRefresh", "btnTrendsSync"]) {
+      $(id)?.addEventListener("click", syncHealth);
     }
-    for (const id of ["btnHealth", "btnHealth2"]) {
-      const b = $(id);
-      if (b) b.addEventListener("click", () => {
-        if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
-        toast("开始同步健康数据：先取文件列表，再逐个下载并解析睡眠/每日活动…", 3600);
-        post("/api/sync-health");
+    $("btnRepair")?.addEventListener("click", () => {
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+      toast("新连接 / 重新匹配：删除旧配对 → 手环屏幕点“允许” → 连接", 4000);
+      post("/api/repair");
+    });
+
+    // 目标步数快捷修改
+    $("btnGoalEdit")?.addEventListener("click", async () => {
+      const cur = state.settings?.stepGoal || 8000;
+      const val = prompt("请输入每日步数目标（1,000 – 100,000）：", String(cur));
+      if (val == null) return;
+      const n = Number(val.trim());
+      if (!Number.isFinite(n) || n < 1000 || n > 100000) { toast("请输入 1,000 到 100,000 之间的数字"); return; }
+      const res = await post("/api/settings", `每日步数目标已更新为 ${fmt(Math.round(n))} 步`, { stepGoal: Math.round(n) });
+      if (res) $("setStepGoal").value = String(Math.round(n));
+    });
+
+    // 保存偏好设置
+    $("btnSaveSettings")?.addEventListener("click", async () => {
+      const hrAlertMax = Number($("setHrAlert").value || 0);
+      if (hrAlertMax > 0 && "Notification" in window && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch (_) {}
+      }
+      await post("/api/settings", "偏好设置已保存", {
+        stepGoal: Number($("setStepGoal").value || 8000),
+        autoSyncTime: $("setAutoSyncTime").checked,
+        autoReconnect: $("setAutoReconnect").checked,
+        hrAlertMax,
       });
-    }
-    for (const id of ["btnPair", "btnRepair"]) {
-      const b = $(id);
-      if (!b) continue;
-      b.addEventListener("click", () => {
-        if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
-        toast("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 连接（手环屏幕点“允许”）", 4000);
-        post("/api/repair");
+    });
+
+    // BLE 扫描
+    $("btnScanBle")?.addEventListener("click", async () => {
+      const btn = $("btnScanBle"), st = $("scanStatus"), list = $("scanList");
+      btn.disabled = true; st.textContent = "扫描中…"; list.hidden = true;
+      const res = await post("/api/scan", null, { seconds: 5 });
+      btn.disabled = false;
+      if (!res || !Array.isArray(res.devices)) { st.textContent = "扫描失败"; return; }
+      st.textContent = `发现 ${res.devices.length} 台`;
+      list.innerHTML = res.devices.map((d) =>
+        `<button class="scan-item" type="button" data-addr="${escHtml(d.address)}" data-name="${escHtml(d.name)}">
+          <span><b>${escHtml(d.name)}${d.isXiaomi ? " · 小米" : ""}</b><small>${escHtml(d.address)}</small></span>
+          <span class="mini">${d.rssi} dBm</span>
+        </button>`
+      ).join("") || '<div class="mini">未发现蓝牙设备</div>';
+      list.hidden = false;
+      list.querySelectorAll(".scan-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          $("cfgAddr").value = el.dataset.addr || "";
+          toast(`已填入地址 ${el.dataset.addr}`);
+        });
       });
-    }
-    const mini = $("miniCard");
-    if (mini) {
-      const openDevice = () => switchTab("device");
-      mini.addEventListener("click", openDevice);
-      mini.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDevice(); } });
-    }
+    });
+
+    // 保存设备配置
+    $("btnSaveConfig")?.addEventListener("click", async () => {
+      const address = $("cfgAddr").value.trim();
+      const authKey = $("cfgKey").value.trim();
+      const phoneId = $("cfgPhoneId").value.trim();
+      const res = await post("/api/config", "设备配置已保存", { address, authKey, phoneId });
+      if (res) {
+        $("cfgKey").value = "";
+        if (res.config?.keyPreview) $("cfgKey").placeholder = `已配置 (${res.config.keyPreview})，留空不修改`;
+      }
+    });
   }
 
   function setStatusMenu(open) {
@@ -370,23 +1056,20 @@
       setStatusMenu(!statusMenuOpen);
     });
     menu.addEventListener("click", (e) => e.stopPropagation());
-    const stDisc = $("stDisconnect");
-    if (stDisc) stDisc.addEventListener("click", () => {
+    $("stDisconnect")?.addEventListener("click", () => {
       setStatusMenu(false);
       if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
       toast("正在断开连接…", 1800); post("/api/disconnect");
     });
-    const stConn = $("stConnect");
-    if (stConn) stConn.addEventListener("click", () => {
+    $("stConnect")?.addEventListener("click", () => {
       setStatusMenu(false);
       if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
-      toast("开始连接：直接重连已配对的手环（不会删除配对）", 3600); post("/api/connect");
+      toast("开始连接：直接重连已配对的手环（不会删除配对）", 3400); post("/api/connect");
     });
-    const stPair = $("stPair");
-    if (stPair) stPair.addEventListener("click", () => {
+    $("stPair")?.addEventListener("click", () => {
       setStatusMenu(false);
       if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
-      toast("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 连接（手环屏幕点“允许”）", 4000); post("/api/repair");
+      toast("新连接 / 重新匹配：删除旧配对 → 手环屏幕点“允许” → 连接", 4000); post("/api/repair");
     });
     document.addEventListener("click", (e) => { if (statusMenuOpen && !wrap.contains(e.target)) setStatusMenu(false); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && statusMenuOpen) setStatusMenu(false); });
@@ -404,8 +1087,7 @@
     if (box) box.addEventListener("scroll", () => {
       logPinnedBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
     });
-    const b = $("btnLogBottom");
-    if (b) b.addEventListener("click", () => { logPinnedBottom = true; box.scrollTop = box.scrollHeight; });
+    $("btnLogBottom")?.addEventListener("click", () => { logPinnedBottom = true; box.scrollTop = box.scrollHeight; });
   }
 
   // ────────────────────────── boot
@@ -415,16 +1097,16 @@
   bindActions();
   bindTabs();
   bindStatusMenu();
+  bindSparkHover();
 
   const isFile = location.protocol === "file:";
   if (!isFile) {
-    poll(); // 首次快照兜底，之后完全由 SSE 推送
+    poll();
     if (window.EventSource) {
       const es = new EventSource("/api/events");
       es.onmessage = (ev) => {
-        try { render(JSON.parse(ev.data)); } catch (e) { /* 忽略坏帧 */ }
+        try { render(JSON.parse(ev.data)); } catch (_) {}
       };
-      // 断线时浏览器会自动重连 EventSource；不再用 setInterval 轮询
     } else {
       pollTimer = setInterval(poll, 1000);
     }

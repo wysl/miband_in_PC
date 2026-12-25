@@ -14,6 +14,8 @@ import winrt.windows.foundation.collections  # noqa: F401
 import winrt.windows.networking  # noqa: F401
 import winrt.windows.networking.sockets  # noqa: F401
 import winrt.windows.storage.streams  # noqa: F401
+import bleak  # noqa: F401
+from bleak import BleakScanner  # noqa: F401
 
 # 可选：同账号云端睡眠摘要（缺少 mi_fitness 时不影响手环核心功能）
 try:

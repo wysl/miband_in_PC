@@ -7,22 +7,45 @@
 
 PC 侧的配对确认会自动接受；配对时请在手环屏幕上点“允许/确认配对”。
 """
-import asyncio, os, sys, time
+import asyncio, json, os, pathlib, sys, time
 
 ADDR = int(os.environ.get("MIBAND_ADDR", "AA:BB:CC:DD:EE:FF").replace(":", "").replace("-", ""), 16)
 
 
-async def _classic_info(addr: int = ADDR):
+def _parse_addr(addr: int | str | None) -> int:
+    if isinstance(addr, int):
+        return addr
+    if isinstance(addr, str) and addr.strip():
+        return int(addr.strip().replace(":", "").replace("-", ""), 16)
+    env = os.environ.get("MIBAND_ADDR", "").strip()
+    if env:
+        try:
+            return int(env.replace(":", "").replace("-", ""), 16)
+        except ValueError:
+            pass
+    try:
+        data_dir = os.environ.get("MIBAND_DATA_DIR")
+        cfg = (pathlib.Path(data_dir) if data_dir else pathlib.Path(__file__).resolve().parent) / "config.json"
+        if cfg.exists():
+            a = str(json.loads(cfg.read_text(encoding="utf-8")).get("address") or "").strip()
+            if a:
+                return int(a.replace(":", "").replace("-", ""), 16)
+    except Exception:
+        pass
+    return ADDR
+
+
+async def _classic_info(addr: int | str | None = None):
     from winrt.windows.devices.bluetooth import BluetoothDevice
     from winrt.windows.devices.enumeration import DeviceInformation
-    d = await BluetoothDevice.from_bluetooth_address_async(addr)
+    d = await BluetoothDevice.from_bluetooth_address_async(_parse_addr(addr))
     if d is None:
         return None, None
     di = await DeviceInformation.create_from_id_async(d.device_id)
     return d, di
 
 
-async def is_classic_paired(addr: int = ADDR) -> bool:
+async def is_classic_paired(addr: int | str | None = None) -> bool:
     d, di = await _classic_info(addr)
     if d is None:
         return False
@@ -32,7 +55,7 @@ async def is_classic_paired(addr: int = ADDR) -> bool:
         d.close()
 
 
-async def unpair_classic(addr: int = ADDR, quiet: bool = False) -> bool:
+async def unpair_classic(addr: int | str | None = None, quiet: bool = False) -> bool:
     """解除 Windows 的经典蓝牙配对。返回是否真的做了解配。"""
     d, di = await _classic_info(addr)
     if d is None:
@@ -49,7 +72,7 @@ async def unpair_classic(addr: int = ADDR, quiet: bool = False) -> bool:
         d.close()
 
 
-async def pair_classic(addr: int = ADDR, timeout: float = 50.0) -> bool:
+async def pair_classic(addr: int | str | None = None, timeout: float = 50.0) -> bool:
     """经典蓝牙配对。已配对时直接返回 True；需要用户在手环上确认。"""
     from winrt.windows.devices.enumeration import (DevicePairingKinds, DevicePairingProtectionLevel,
                                                    DevicePairingResultStatus)

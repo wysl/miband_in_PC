@@ -1,5 +1,6 @@
 # 本地运行数据：登录态、手环密钥、健康数据、日志、原始活动文件
 state/
+config.json
 token*.json
 band_key.json
 owner_token.json
