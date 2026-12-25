@@ -245,10 +245,12 @@ class Service:
         self.session = None
         self.stream_task: asyncio.Task | None = None
         self.battery_task: asyncio.Task | None = None
+        self.auto_sync_task: asyncio.Task | None = None
         self.reconnect_task: asyncio.Task | None = None
         self.qr_task: asyncio.Task | None = None
         self._qr_png: bytes = b""
         self._manual_disconnect = False
+        self._auto_syncing = False
         self._last_cache_save = 0.0
         self.subscribers: set = set()
         self._cached_payload: bytes = b"{}"
@@ -456,6 +458,7 @@ class Service:
         self.thread = threading.Thread(target=self._thread_main, name="band-loop", daemon=True)
         self.thread.start()
         self.ready.wait(5)
+        self.submit(self._start_auto_sync())
 
     def _thread_main(self):
         self.loop = asyncio.new_event_loop()
@@ -864,6 +867,61 @@ class Service:
         finally:
             self.patch(reconnecting=False)
 
+    async def _start_auto_sync(self):
+        if self.auto_sync_task is not None and not self.auto_sync_task.done():
+            return
+        self.auto_sync_task = asyncio.create_task(self._auto_sync_loop())
+
+    async def _silent_sync(self, reason: str = "每15分钟"):
+        """静默后台同步（不阻塞实时流与 UI 操作）：已连接时同步今日手环活动，已登录小米账号时同步云端健康。"""
+        if self._auto_syncing or self.state.get("busy"):
+            return
+        sess = self.session
+        has_band = sess is not None and not getattr(sess.band, "_closed", False)
+        has_cloud = _find_token_path() is not None
+        if not has_band and not has_cloud:
+            return
+        self._auto_syncing = True
+        updated = False
+        try:
+            if has_band and sess is not None:
+                try:
+                    await sess.sync_health(1)
+                    updated = True
+                except Exception as e:
+                    self.add_log(f"后台同步手环活动跳过：{type(e).__name__}", "warn")
+            if has_cloud:
+                try:
+                    await health_mod.sync_cloud_health(days=30, sleep_days=7)
+                    updated = True
+                except Exception as e:
+                    self.add_log(f"后台同步云端健康跳过：{type(e).__name__}", "warn")
+            if updated:
+                self._refresh_health_state()
+                self.add_log(f"后台自动同步完成（{reason}）：血氧 / 睡眠 / 趋势已刷新")
+        finally:
+            self._auto_syncing = False
+
+    async def _auto_sync_loop(self):
+        """启动后先静默拉取一次云端（若已登录），此后每 15 分钟静默自动同步一次。"""
+        try:
+            await asyncio.sleep(5)
+            if _find_token_path() is not None and not self.state.get("busy"):
+                await self._silent_sync("启动刷新")
+            while True:
+                await asyncio.sleep(900)
+                await self._silent_sync("每15分钟")
+        except asyncio.CancelledError:
+            pass
+
+    async def _post_connect_sync(self, sess):
+        try:
+            await asyncio.sleep(3)
+            if self.session is sess and not getattr(sess.band, "_closed", False):
+                await self._silent_sync("连接后刷新")
+        except asyncio.CancelledError:
+            pass
+
     async def _battery_loop(self, sess):
         """长连接期间每 15 分钟刷新一次电量，避免电量一直停留在连接那一刻。"""
         try:
@@ -926,6 +984,7 @@ class Service:
         if self.battery_task is not None and not self.battery_task.done():
             self.battery_task.cancel()
         self.battery_task = asyncio.create_task(self._battery_loop(sess))
+        asyncio.create_task(self._post_connect_sync(sess))
 
     async def _do_pair(self, addr: str, label: str, hint: str):
         """执行经典蓝牙配对（PC 侧自动确认，手环屏幕需点允许）。"""

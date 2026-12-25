@@ -553,10 +553,257 @@ async def sync_health(band, days: int = 7, log_fn=log.info, max_files: int = 60)
     return {"files": len(done_files), "sleep": len(sleep_list), "daily": len(daily)}
 
 
+async def _fetch_own_fitness_pages(client, key: str, start_ts: int, end_ts: int, max_pages: int = 25) -> list[dict]:
+    """分页拉取当前登录账号本人的 /app/v1/data/get_fitness_data_by_time 数据。"""
+    items: list[dict] = []
+    next_key = ""
+    for _ in range(max_pages):
+        params = {"start_time": start_ts, "end_time": end_ts, "key": key, "limit": 2000}
+        if next_key:
+            params["next_key"] = next_key
+        r = await client._request("POST", "/app/v1/data/get_fitness_data_by_time", params=params)
+        if r.get("code") not in (0, None):
+            break
+        res = r.get("result") or {}
+        batch = res.get("data_list") or []
+        if not batch:
+            break
+        items.extend(batch)
+        if not res.get("has_more") or not res.get("next_key"):
+            break
+        next_key = str(res["next_key"])
+    return items
+
+
+async def _sync_own_cloud_health(client, days: int, sleep_days: int, log_fn=log.info) -> tuple[list[dict], dict[str, dict], dict[str, list[dict]], list[dict]]:
+    """直接拉取当前登录账号本人的云端健康数据（不走亲友接口，绝不会读到其他亲友的数据）。"""
+    now_local = dt.datetime.now(CN)
+    today = now_local.date()
+    span_days = max(7, min(35, int(days)))
+    start_ts = int(dt.datetime.combine(today - dt.timedelta(days=span_days - 1), dt.time.min, CN).timestamp())
+    end_ts = int(now_local.timestamp()) + 3600
+    sleep_start_ts = int(dt.datetime.combine(today - dt.timedelta(days=max(1, min(14, int(sleep_days)))), dt.time.min, CN).timestamp())
+    hr_start_ts = int(dt.datetime.combine(today - dt.timedelta(days=7), dt.time.min, CN).timestamp())
+    h24_start_ts = int((now_local.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=23)).timestamp())
+    weight_start_ts = int(dt.datetime.combine(today - dt.timedelta(days=60), dt.time.min, CN).timestamp())
+
+    # 1) 本人睡眠（近 sleep_days 天）
+    sleep_entries: list[dict] = []
+    try:
+        raw_sleep = await _fetch_own_fitness_pages(client, "sleep", sleep_start_ts, end_ts, max_pages=5)
+        for it in raw_sleep:
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            bed = int(v.get("bedtime") or 0)
+            wake = int(v.get("wake_up_time") or it.get("time") or 0)
+            dur = int(v.get("duration") or v.get("total_duration") or 0)
+            deep = v.get("sleep_deep_duration")
+            light = v.get("sleep_light_duration")
+            rem = v.get("sleep_rem_duration")
+            awake = v.get("sleep_awake_duration")
+            if not dur and any(x for x in (deep, light, rem)):
+                dur = int(deep or 0) + int(light or 0) + int(rem or 0)
+            if dur <= 0:
+                continue
+            sleep_entries.append({
+                "start": bed or (wake - dur * 60),
+                "end": wake or (bed + dur * 60),
+                "total": dur,
+                "deep": int(deep) if deep is not None else None,
+                "light": int(light) if light is not None else None,
+                "rem": int(rem) if rem is not None else None,
+                "awake": int(awake) if awake is not None else None,
+                "quality": int(v["sleep_score"]) if v.get("sleep_score") is not None else None,
+                "avg_hr": int(v["avg_hr"]) if v.get("avg_hr") is not None else None,
+                "max_hr": int(v["max_hr"]) if v.get("max_hr") is not None else None,
+                "min_hr": int(v["min_hr"]) if v.get("min_hr") is not None else None,
+                "avg_spo2": int(v["avg_spo2"]) if v.get("avg_spo2") is not None else None,
+                "origin": "cloud",
+                "source": "cloud_own_sleep",
+                "stages": [],
+            })
+    except Exception as e:
+        log.warning("云端本人睡眠读取失败：%s: %s", type(e).__name__, str(e)[:120])
+
+    daily_cloud: dict[str, dict] = {}
+    h24_samples: list[dict] = []
+
+    # 2) 静息心率（近 30 天）
+    try:
+        for it in await _fetch_own_fitness_pages(client, "resting_heart_rate", start_ts, end_ts, max_pages=3):
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("date_time") or it.get("time") or 0)
+            bpm = v.get("bpm")
+            d_str = _date(t_sec)
+            if d_str and bpm:
+                daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})["hrResting"] = int(bpm)
+    except Exception as e:
+        log.warning("云端静息心率读取失败：%s", type(e).__name__)
+
+    # 3) 步数 & 步行距离（近 30 天，同时填充近 24 小时明细）
+    try:
+        raw_steps = await _fetch_own_fitness_pages(client, "steps", start_ts, end_ts, max_pages=25)
+        for it in raw_steps:
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("time") or it.get("time") or 0)
+            d_str = _date(t_sec)
+            if not d_str:
+                continue
+            st = int(v.get("steps") or 0)
+            dist = int(v.get("distance") or 0)
+            cal = int(v.get("calories") or 0)
+            row = daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})
+            row["steps"] = int(row.get("steps") or 0) + st
+            row["distance"] = int(row.get("distance") or 0) + dist
+            row["activeCalories"] = int(row.get("activeCalories") or 0) + cal
+            if t_sec >= h24_start_ts:
+                h24_samples.append({"t": t_sec, "steps": st, "activeCalories": cal})
+    except Exception as e:
+        log.warning("云端步数读取失败：%s", type(e).__name__)
+
+    # 4) 日消耗卡路里（近 30 天）
+    try:
+        raw_cal = await _fetch_own_fitness_pages(client, "calories", start_ts, end_ts, max_pages=30)
+        cal_by_day: dict[str, int] = {}
+        for it in raw_cal:
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("time") or it.get("time") or 0)
+            d_str = _date(t_sec)
+            if d_str:
+                cal_by_day[d_str] = cal_by_day.get(d_str, 0) + int(v.get("calories") or 0)
+        for d_str, cval in cal_by_day.items():
+            row = daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})
+            row["calories"] = cval
+            if cval > int(row.get("activeCalories") or 0):
+                row["activeCalories"] = cval
+    except Exception as e:
+        log.warning("云端卡路里读取失败：%s", type(e).__name__)
+
+    # 5) 血氧 SpO2（近 30 天，真实本地时间戳）
+    try:
+        raw_spo2 = await _fetch_own_fitness_pages(client, "spo2", start_ts, end_ts, max_pages=15)
+        spo2_by_day: dict[str, list[tuple[int, int]]] = {}
+        for it in raw_spo2:
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("time") or it.get("time") or 0)
+            val = v.get("spo2")
+            d_str = _date(t_sec)
+            if d_str and val is not None and 70 <= int(val) <= 100:
+                spo2_by_day.setdefault(d_str, []).append((t_sec, int(val)))
+        for d_str, pairs in spo2_by_day.items():
+            pairs.sort(key=lambda x: x[0])
+            vals = [p[1] for p in pairs]
+            last_t, last_v = pairs[-1]
+            row = daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})
+            row["spo2Avg"] = round(sum(vals) / len(vals))
+            row["spo2Min"] = min(vals)
+            row["spo2Max"] = max(vals)
+            row["spo2Latest"] = last_v
+            row["spo2LatestTime"] = _time_str(last_t)
+    except Exception as e:
+        log.warning("云端血氧读取失败：%s", type(e).__name__)
+
+    # 6) 中高强度运动（近 30 天）
+    try:
+        raw_int = await _fetch_own_fitness_pages(client, "intensity", start_ts, end_ts, max_pages=10)
+        int_by_day: dict[str, int] = {}
+        for it in raw_int:
+            t_sec = int(it.get("time") or 0)
+            d_str = _date(t_sec)
+            if d_str:
+                int_by_day[d_str] = int_by_day.get(d_str, 0) + 1
+        for d_str, mins in int_by_day.items():
+            daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})["intensityMin"] = mins
+    except Exception as e:
+        log.warning("云端中高强度读取失败：%s", type(e).__name__)
+
+    # 7) 心率（近 7 天日区间/心率区间 + 近 24 小时明细）
+    try:
+        raw_hr = await _fetch_own_fitness_pages(client, "heart_rate", hr_start_ts, end_ts, max_pages=15)
+        hr_by_day: dict[str, list[int]] = {}
+        for it in raw_hr:
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("time") or it.get("time") or 0)
+            bpm = v.get("bpm") or v.get("heart_rate")
+            d_str = _date(t_sec)
+            if d_str and bpm is not None and 25 <= int(bpm) <= 240:
+                b = int(bpm)
+                hr_by_day.setdefault(d_str, []).append(b)
+                if t_sec >= h24_start_ts:
+                    h24_samples.append({"t": t_sec, "heartRate": b})
+        for d_str, vals in hr_by_day.items():
+            row = daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})
+            row["hrAvg"] = round(sum(vals) / len(vals))
+            row["hrMin"] = min(vals)
+            row["hrMax"] = max(vals)
+            zones = {"warmUp": 0, "fatBurn": 0, "aerobic": 0, "anaerobic": 0, "extreme": 0}
+            for b in vals:
+                if b >= 170:
+                    zones["extreme"] += 1
+                elif b >= 152:
+                    zones["anaerobic"] += 1
+                elif b >= 133:
+                    zones["aerobic"] += 1
+                elif b >= 114:
+                    zones["fatBurn"] += 1
+                elif b >= 95:
+                    zones["warmUp"] += 1
+            if any(zones.values()):
+                row["hrZones"] = zones
+    except Exception as e:
+        log.warning("云端心率读取失败：%s", type(e).__name__)
+
+    # 8) 体重（近 60 天）
+    weight_list: list[dict] = []
+    try:
+        by_day_w: dict[str, dict] = {}
+        for it in await _fetch_own_fitness_pages(client, "weight", weight_start_ts, end_ts, max_pages=3):
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("time") or it.get("time") or 0)
+            w_val = v.get("weight")
+            d_str = _date(t_sec)
+            if d_str and w_val is not None:
+                bmi = v.get("bmi")
+                prev = by_day_w.get(d_str)
+                if prev is None or t_sec >= prev["t"]:
+                    by_day_w[d_str] = {
+                        "t": t_sec,
+                        "date": d_str,
+                        "weight": round(float(w_val), 2),
+                        "bmi": round(float(bmi), 1) if bmi is not None else None,
+                    }
+        weight_list = [by_day_w[k] for k in sorted(by_day_w.keys())]
+    except Exception as e:
+        log.warning("云端体重读取失败：%s", type(e).__name__)
+
+    hourly_cloud = _aggregate_hourly(h24_samples) if h24_samples else {}
+    return sleep_entries, daily_cloud, hourly_cloud, weight_list
+
+
 async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info) -> dict:
     """从小米云端同步历史健康数据：
-    - 近 days 天（默认 30 天）的每日步数、日消耗卡路里、血氧、心率（通过 get_aggregated_data 批量获取）
-    - 近 sleep_days 天（默认 7 天）的睡眠摘要（来源标记 origin=cloud）
+    - 优先直接拉取当前登录账号本人的数据（/app/v1/data/get_fitness_data_by_time），绝不误读亲友数据；
+    - 仅当当前账号本身无数据时（如使用亲友观察账号），才回退读取亲友接口。
     """
     root = STATE.parent.parent
     src = root / "mi-fitness" / "src"
@@ -572,9 +819,35 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
     try:
         token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
         client = MiHealthClient.from_token(token_path)
-        relatives = await client.get_relatives()
     except Exception as e:
         log.warning("云端健康同步：登录态不可用：%s: %s", type(e).__name__, str(e)[:120])
+        return result
+
+    # 优先：直接读取当前登录账号本人的数据
+    own_sleep, own_daily, own_hourly, own_weight = await _sync_own_cloud_health(client, days=days, sleep_days=sleep_days, log_fn=log_fn)
+    if own_sleep or own_daily:
+        h = load_health()
+        # 清理旧云端睡眠与纯云端每日记录（避免切换账号后残留其他亲友的历史数据）
+        h["sleep"] = [e for e in h.get("sleep", []) if e.get("origin") != "cloud"]
+        h["daily"] = {d: r for d, r in (h.get("daily") or {}).items() if isinstance(r, dict) and r.get("origin") != "cloud"}
+        if own_weight:
+            h["weight"] = own_weight
+        h = _merge(h, own_sleep, own_daily, own_hourly, [])
+        save_health(h)
+        result["sleep"] = len(own_sleep)
+        result["daily"] = len(own_daily)
+        result["weight"] = len(own_weight)
+        log_fn(
+            f"云端本人数据同步完成：每日健康 {len(own_daily)} 天（步数/卡路里/血氧/心率/运动强度），"
+            f"睡眠 {len(own_sleep)} 晚，体重 {len(own_weight)} 条"
+        )
+        return result
+
+    # 回退：当前登录账号本身没有数据（如使用亲友观察账号 token），走亲友列表读取
+    try:
+        relatives = await client.get_relatives()
+    except Exception as e:
+        log.warning("云端健康同步：亲友列表不可用：%s: %s", type(e).__name__, str(e)[:120])
         return result
     uids = []
     for m in relatives:
@@ -588,13 +861,6 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
             uids = [owner_uid]
     except Exception:
         pass
-    if not uids:
-        try:
-            own_uid = int(getattr(getattr(client, "auth", None), "token", None).user_id or 0)
-            if own_uid:
-                uids = [own_uid]
-        except Exception:
-            pass
     if not uids:
         log.warning("云端健康同步：账号下没有可读取的数据")
         return result

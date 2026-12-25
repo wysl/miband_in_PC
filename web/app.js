@@ -226,9 +226,8 @@
       $("sleepTag").textContent = "待同步";
       return;
     }
-    const datePart = slp.dateStr ? slp.dateStr.slice(5) : "";
-    const scorePart = slp.quality != null && slp.quality > 0 ? ` ${slp.quality}分` : "";
-    $("sleepSub").textContent = `${datePart}${scorePart}` || "夜间记录";
+    const scorePart = slp.quality != null && slp.quality > 0 ? `评分 ${slp.quality}` : "夜间睡眠";
+    $("sleepSub").textContent = scorePart;
     $("sleepTag").textContent = slp.origin === "cloud" ? "云端" : "手环";
     $("sleepTotal").textContent = fmtMinutesShort(slp.total);
     $("sleepTimes").textContent = `${slp.startStr || "--:--"}–${slp.endStr || "--:--"}`;
