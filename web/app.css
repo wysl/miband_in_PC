@@ -25,7 +25,21 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
-html, body { margin: 0; min-height: 100%; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html::-webkit-scrollbar, body::-webkit-scrollbar, .log-box::-webkit-scrollbar, .scan-list::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.log-box, .scan-list {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
 
 body {
   font-family: var(--font);
