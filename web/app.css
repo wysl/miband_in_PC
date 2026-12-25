@@ -97,28 +97,49 @@ button:focus-visible, [role="button"]:focus-visible { outline: 2px solid var(--a
 .status-wrap.open .status-caret { transform: rotate(180deg); opacity: .85; }
 .status-wrap.open .status-pill { border-color: rgba(255, 138, 76, .45); }
 .status-menu {
-  position: absolute; top: calc(100% + 8px); right: 0; min-width: 192px;
-  padding: 6px; border-radius: 16px; background: #fffdfb;
-  border: 1px solid rgba(90, 66, 40, .10);
-  box-shadow: 0 20px 44px -18px rgba(50, 30, 10, .38), 0 2px 8px rgba(50, 30, 10, .06);
-  display: flex; flex-direction: column; gap: 2px; z-index: 60;
-  animation: statusMenuIn .14s ease-out;
+  position: absolute; top: calc(100% + 12px); right: 0;
+  width: min(292px, calc(100vw - 36px));
+  padding: 10px 8px 8px; border-radius: 22px;
+  background: linear-gradient(180deg, #fffefc 0%, #fffaf5 100%);
+  border: 1px solid rgba(120, 86, 52, .12);
+  box-shadow: 0 26px 54px -22px rgba(48, 28, 10, .42), 0 12px 24px -16px rgba(48, 28, 10, .28), inset 0 1px 0 rgba(255, 255, 255, .9);
+  display: flex; flex-direction: column; gap: 3px; z-index: 60;
+  transform-origin: calc(100% - 36px) top;
+  animation: statusMenuIn .18s cubic-bezier(.2, .8, .2, 1);
 }
+.status-menu::before { content: ""; position: absolute; top: -6px; right: 30px; width: 11px; height: 11px; background: #fffefc; border-left: 1px solid rgba(120, 86, 52, .12); border-top: 1px solid rgba(120, 86, 52, .12); transform: rotate(45deg); border-radius: 3px 0 0 0; }
 .status-menu[hidden] { display: none; }
+.status-menu-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px 8px; }
+.sm-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #d9962b; box-shadow: 0 0 0 4px rgba(217, 150, 43, .14); }
+.status-menu[data-mode="online"] .sm-dot { background: #18a679; box-shadow: 0 0 0 4px rgba(24, 166, 121, .14); }
+.sm-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sm-head-text b { font-size: 12.5px; font-weight: 700; color: var(--ink); letter-spacing: .01em; }
+.sm-head-text small { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+.status-menu-sep { height: 1px; background: linear-gradient(90deg, rgba(120, 86, 52, .10), rgba(120, 86, 52, .04)); margin: 0 8px 6px; }
 .status-item {
-  display: flex; align-items: center; gap: 10px; width: 100%;
+  display: flex; align-items: center; gap: 11px; width: 100%;
   border: 0; background: transparent; color: var(--ink);
-  font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1.2;
-  text-align: left; padding: 10px 12px; border-radius: 11px;
+  font-family: inherit; text-align: left; padding: 8px 9px; border-radius: 15px;
   cursor: pointer; white-space: nowrap;
-  transition: background .14s ease, color .14s ease;
+  transition: background .16s ease;
 }
 .status-item[hidden] { display: none; }
-.status-item svg { width: 16px; height: 16px; flex: none; }
-.status-item:hover { background: #fff1e4; color: var(--accent-deep); }
-.status-item.danger { color: #8b3a24; }
-.status-item.danger:hover { background: #fff0eb; color: #c2412b; }
-@keyframes statusMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+.status-ico { width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; flex: none; transition: transform .18s ease; }
+.status-ico svg { width: 18px; height: 18px; display: block; }
+.si-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.si-text b { font-size: 13px; font-weight: 650; line-height: 1.25; letter-spacing: .01em; }
+.si-text small { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+.status-item:hover { background: #fff6ee; }
+.status-item:hover .status-ico { transform: scale(1.06) rotate(-2deg); }
+.status-item:focus-visible { outline: 2px solid rgba(255, 122, 47, .5); outline-offset: -1px; }
+.status-item.danger .status-ico { background: #fff0eb; color: #c2412b; }
+.status-item.danger .si-text b { color: #9a3a24; }
+.status-item.danger:hover { background: #fff2ed; }
+.status-item.reconnect .status-ico { background: #fff0e2; color: #c65512; }
+.status-item.reconnect:hover { background: #fff5eb; }
+.status-item.repair .status-ico { background: #efeaff; color: #6a55c4; }
+.status-item.repair:hover { background: #f7f4ff; }
+@keyframes statusMenuIn { from { opacity: 0; transform: translateY(-7px) scale(.96); } to { opacity: 1; transform: none; } }
 .status-pill .dot, .device-state .dot {
   width: 7px; height: 7px; border-radius: 50%;
   background: #d9962b;

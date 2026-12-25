@@ -202,6 +202,11 @@
     if (stDisc) stDisc.hidden = !connected;
     if (stConn) stConn.hidden = connected;
     if (stPairM) stPairM.hidden = connected;
+    const statusMenuEl = $("statusMenu");
+    if (statusMenuEl) statusMenuEl.dataset.mode = connected ? "online" : "offline";
+    const stHeadTitle = $("stHeadTitle"), stHeadSub = $("stHeadSub");
+    if (stHeadTitle) stHeadTitle.textContent = connected ? "手环已连接" : "手环未连接";
+    if (stHeadSub) stHeadSub.textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : "当前显示的是缓存数据";
     if (busy && statusMenuOpen) setStatusMenu(false);
 
     // home numbers

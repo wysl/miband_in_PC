@@ -21,18 +21,26 @@
               <span class="dot"></span><span id="statusText">缓存数据</span>
               <svg class="status-caret" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1.5 2 6 6.5 10.5 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
-            <div class="status-menu" id="statusMenu" hidden>
+            <div class="status-menu" id="statusMenu" data-mode="offline" hidden>
+              <div class="status-menu-head">
+                <span class="sm-dot" aria-hidden="true"></span>
+                <div class="sm-head-text">
+                  <b id="stHeadTitle">手环未连接</b>
+                  <small id="stHeadSub">当前显示的是缓存数据</small>
+                </div>
+              </div>
+              <div class="status-menu-sep" aria-hidden="true"></div>
               <button class="status-item danger" id="stDisconnect" type="button" hidden>
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6.5 6.8a8 8 0 1 0 11 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-                断开连接
+                <span class="status-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6.5 6.8a8 8 0 1 0 11 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
+                <span class="si-text"><b>断开连接</b><small>停止实时流并断开会话</small></span>
               </button>
-              <button class="status-item" id="stConnect" type="button">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                开始连接
+              <button class="status-item reconnect" id="stConnect" type="button">
+                <span class="status-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 12a7 7 0 0 1-12.3 4.6M5 12a7 7 0 0 1 12.3-4.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M17.3 3.8v3.9h-3.9M6.7 20.2v-3.9h3.9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                <span class="si-text"><b>开始连接</b><small>直接重连已配对的手环，不删除配对</small></span>
               </button>
-              <button class="status-item" id="stPair" type="button">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/></svg>
-                新连接 / 重新匹配
+              <button class="status-item repair" id="stPair" type="button">
+                <span class="status-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/></svg></span>
+                <span class="si-text"><b>新连接 / 重新匹配</b><small>删除旧配对后重新配对，需手环确认</small></span>
               </button>
             </div>
           </div>
