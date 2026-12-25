@@ -35,6 +35,9 @@ jobs:
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Building tag=$tag version=$ver"
+          # 同步版本号到 tauri.conf.json 与 Cargo.toml，使应用底部与安装包版本一致
+          (Get-Content "src-tauri\tauri.conf.json" -Raw) -replace '"version"\s*:\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content "src-tauri\tauri.conf.json" -NoNewline -Encoding utf8
+          (Get-Content "src-tauri\Cargo.toml" -Raw) -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$ver`"" | Set-Content "src-tauri\Cargo.toml" -NoNewline -Encoding utf8
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v5

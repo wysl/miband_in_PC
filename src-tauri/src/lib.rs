@@ -415,6 +415,7 @@ pub fn run() {
                     let mut cmd = Command::new(&path);
                     cmd.args(["--no-browser", "--port", &port.to_string()]);
                     cmd.env("MIBAND_DATA_DIR", &dir);
+                    cmd.env("MIBAND_APP_VERSION", env!("CARGO_PKG_VERSION"));
                     cmd.env("PYTHONUTF8", "1");
                     cmd.env("PYTHONIOENCODING", "utf-8");
                     if let Ok(exe_path) = std::env::current_exe() {

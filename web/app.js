@@ -222,7 +222,7 @@
     const has = !!slp && (Number(slp.total) > 0 || (Array.isArray(slp.stages) && slp.stages.length > 0) || Number(slp.light) > 0 || Number(slp.deep) > 0 || Number(slp.rem) > 0);
     card.dataset.state = has ? "has" : "empty";
     if (!has) {
-      $("sleepSub").textContent = "点右侧同步";
+      $("sleepSub").textContent = "待同步";
       $("sleepTag").textContent = "待同步";
       return;
     }
@@ -811,15 +811,73 @@
     $("stHeadSub").textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : (s.reconnecting ? "正在后台尝试自动重连…" : isCloud ? "每 3 分钟从小米云端同步今日数据" : "当前显示的是缓存数据");
     if (busy && statusMenuOpen) setStatusMenu(false);
 
-    // home numbers
+    // home numbers：三圈渐进光谱（每圈代表完成 1 次目标）
+    // 第1圈 (0~1x): 青 -> 蓝；第2圈 (1~2x): 蓝 -> 紫；第3圈 (2~3x): 紫 -> 正红（满3圈定格正红）
     const steps = Number(rt.steps || 0);
     const todayH = s.health?.today || null;
-    const p = Math.max(0, Math.min(1, steps / Math.max(1, goal)));
-    $("stepsRing").style.setProperty("--p", p.toFixed(4));
+    const ratio = Math.max(0, steps / Math.max(1, goal));
+    const lap = ratio <= 1 ? 1 : ratio <= 2 ? 2 : 3;
+    const lapP = lap === 1 ? ratio : lap === 2 ? (ratio - 1) : Math.min(1, ratio - 2);
+    const lap1Ring = "conic-gradient(from 0deg, #00e5ff 0deg, #00c4ff 165deg, #2979ff 360deg)";
+    const lap2Ring = "conic-gradient(from 0deg, #2979ff 0deg, #5b5cf6 180deg, #7c3aed 360deg)";
+    const lap3Ring = "conic-gradient(from 0deg, #7c3aed 0deg, #e11d48 200deg, #ff1744 360deg)";
+    const ringBase = lap === 1 ? "rgba(255, 255, 255, .09)" : lap === 2 ? lap1Ring : lap2Ring;
+    const ringGrad = lap === 1 ? lap1Ring : lap === 2 ? lap2Ring : lap3Ring;
+    const barBase = lap === 1 ? "rgba(255, 255, 255, .10)"
+      : lap === 2 ? "linear-gradient(90deg, rgba(0,229,255,.45), rgba(41,121,255,.48))"
+      : "linear-gradient(90deg, rgba(41,121,255,.45), rgba(124,58,237,.50))";
+
+    // 光晕连续色带映射 0x(青) -> 1x(纯蓝) -> 2x(纯紫) -> 3x(正红)
+    const specStops = [
+      [0.000, [0, 229, 255]],
+      [0.333, [41, 121, 255]],
+      [0.667, [124, 58, 237]],
+      [1.000, [255, 23, 68]],
+    ];
+    const sampleSpec = (t) => {
+      const x = Math.max(0, Math.min(1, t));
+      for (let i = 1; i < specStops.length; i++) {
+        const [p0, c0] = specStops[i - 1], [p1, c1] = specStops[i];
+        if (x <= p1) {
+          const k = (x - p0) / Math.max(1e-6, p1 - p0);
+          return [
+            Math.round(c0[0] + (c1[0] - c0[0]) * k),
+            Math.round(c0[1] + (c1[1] - c0[1]) * k),
+            Math.round(c0[2] + (c1[2] - c0[2]) * k),
+          ].join(", ");
+        }
+      }
+      return "255, 23, 68";
+    };
+    const totalT = Math.min(1, ratio / 3);
+    const curRgb = sampleSpec(totalT);
+    const barStart = lap === 1 ? "#00e5ff" : lap === 2 ? "#2979ff" : "#7c3aed";
+    const barGrad = `linear-gradient(90deg, ${barStart} 0%, rgb(${curRgb}) 100%)`;
+    const heroCard = document.querySelector(".hero");
+    if (heroCard) {
+      heroCard.style.setProperty("--glow-rgb", curRgb);
+      heroCard.style.setProperty("--glow-sec-rgb", sampleSpec(Math.max(0, totalT - 0.22)));
+    }
+    const ringEl = $("stepsRing");
+    ringEl.style.setProperty("--ring-base", ringBase);
+    ringEl.style.setProperty("--ring-grad", ringGrad);
+    ringEl.style.setProperty("--p", lapP.toFixed(4));
     $("stepsNum").textContent = fmt(steps);
     $("goalNum").textContent = fmt(goal);
-    $("heroBar").style.width = (p * 100).toFixed(1) + "%";
-    $("stepsLeft").textContent = steps >= goal ? "今日目标已达成 ✓" : `还差 ${fmt(Math.max(0, goal - steps))} 步`;
+    const barEl = $("heroBar");
+    barEl.parentElement?.style.setProperty("--bar-base", barBase);
+    barEl.style.setProperty("--bar-grad", barGrad);
+    barEl.style.setProperty("--p", lapP.toFixed(4));
+    barEl.style.width = `${(lapP * 100).toFixed(2)}%`;
+    if (ratio >= 3) {
+      $("stepsLeft").textContent = "达成 3 倍目标 · 满环 ✓";
+    } else if (ratio >= 2) {
+      $("stepsLeft").textContent = `已达 2 倍目标 · 第3圈 ${Math.round(lapP * 100)}%`;
+    } else if (ratio >= 1) {
+      $("stepsLeft").textContent = lapP > 0.02 && ratio > 1 ? `已达成 · 第2圈 ${Math.round(lapP * 100)}%` : "今日目标已达成 ✓";
+    } else {
+      $("stepsLeft").textContent = `还差 ${fmt(Math.max(0, goal - steps))} 步`;
+    }
     $("caloriesNum").textContent = fmt(rt.calories);
     // 步行距离：校验步幅合理性（0.55–1.0m/步），避免云端旧 distance 与实时新步数错位
     let distM = Number(todayH?.distance || 0);
@@ -954,6 +1012,10 @@
     document.body.classList.toggle("tauri-desktop", isDesktop);
     const winBar = $("winBar");
     if (winBar) winBar.hidden = !isDesktop;
+    const appVerEl = $("appVer");
+    if (appVerEl && s.appVersion) {
+      appVerEl.textContent = "v" + String(s.appVersion).replace(/^v/i, "");
+    }
 
     // 桌面心率浮窗控件同步
     const ovOn = !!sets.overlayEnabled;
@@ -1237,6 +1299,7 @@
   }
 
   function switchTab(name) {
+    document.body.dataset.tab = name;
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === name));
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -1278,9 +1341,21 @@
     $("winClose")?.addEventListener("click", () => {
       fetch("/api/window/close", { method: "POST" }).catch(() => {});
     });
+    document.querySelectorAll("#appFooterMeta a").forEach((a) => {
+      a.addEventListener("click", (e) => {
+        if (!state.tauriDesktop) return;
+        e.preventDefault();
+        fetch("/api/open-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: a.href }),
+        }).catch(() => {});
+      });
+    });
   }
 
   // ────────────────────────── boot
+  document.body.dataset.tab = "home";
   renderClock();
   setInterval(renderClock, 20000);
   render(FALLBACK_STATE);

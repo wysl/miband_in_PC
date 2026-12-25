@@ -293,6 +293,7 @@ class Service:
             "timeSynced": False,
             "settings": settings,
             "tauriDesktop": bool(os.environ.get("MIBAND_TAURI_CTL")),
+            "appVersion": os.environ.get("MIBAND_APP_VERSION", "0.1.9"),
             "config": {
                 "address": addr,
                 "hasKey": key_meta["hasKey"],
@@ -1627,6 +1628,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path in ("/api/window/drag", "/api/window/minimize", "/api/window/close"):
                 ok = self.svc.window_action(path.rsplit("/", 1)[-1])
                 return self._json({"ok": ok})
+            elif path == "/api/open-url":
+                url = str(body.get("url") or "").strip()
+                allowed = {
+                    "https://github.com/wysl/miband_in_PC",
+                    "https://github.com/the-shop/mitnc",
+                }
+                if url not in allowed:
+                    return self._json({"ok": False, "error": "url not allowed"}, 400)
+                import webbrowser
+                webbrowser.open(url)
+                return self._json({"ok": True})
             elif path == "/api/log/clear":
                 self.svc.clear_log()
                 return self._json({"ok": True})
