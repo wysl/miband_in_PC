@@ -1,0 +1,121 @@
+name: Build & Release Windows Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          if (-not $tag) { $tag = "v0.1.0" }
+          $ver = $tag.TrimStart("v")
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Building tag=$tag version=$ver"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build Python sidecar (miband-core.exe)
+        shell: pwsh
+        run: |
+          python scripts/build_sidecar.py
+          if (-not (Test-Path "src-tauri\binaries\miband-core.exe")) {
+            throw "miband-core.exe was not generated"
+          }
+          Get-Item "src-tauri\binaries\miband-core.exe" | Select-Object Name, Length
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install JS dependencies
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri 2 installer & executable
+        shell: pwsh
+        run: pnpm tauri build
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          $ver = $env:VERSION
+          $out = "release_assets"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          # 1. NSIS Installer
+          $nsis = Get-ChildItem "src-tauri\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS setup.exe not found" }
+          Copy-Item $nsis.FullName "$out\MiBand-PC_${ver}_x64-setup.exe" -Force
+
+          # 2. Portable ZIP
+          $portDir = "$out\MiBand-PC_${ver}_x64-portable"
+          New-Item -ItemType Directory -Force -Path "$portDir\binaries" | Out-Null
+          Copy-Item "src-tauri\target\release\miband-pc.exe" "$portDir\miband-pc.exe" -Force
+          Copy-Item "src-tauri\binaries\miband-core.exe" "$portDir\binaries\miband-core.exe" -Force
+          Copy-Item "README.md" "$portDir\README.md" -Force
+          Copy-Item "LICENSE" "$portDir\LICENSE" -Force
+          Compress-Archive -Path "$portDir\*" -DestinationPath "$out\MiBand-PC_${ver}_x64-portable.zip" -Force
+          Remove-Item -Recurse -Force $portDir
+
+          # 3. SHA256 checksums
+          Get-ChildItem $out -File | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Out-File -FilePath "$out\SHA256SUMS.txt" -Encoding ascii
+
+          Get-ChildItem $out | Format-Table Name, Length -AutoSize
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "MiBand PC ${{ env.RELEASE_TAG }}"
+          generate_release_notes: true
+          files: |
+            release_assets/MiBand-PC_*_x64-setup.exe
+            release_assets/MiBand-PC_*_x64-portable.zip
+            release_assets/SHA256SUMS.txt
