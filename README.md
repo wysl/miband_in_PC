@@ -4,6 +4,18 @@
 
 > 非官方项目，与小米无关；仅用于个人学习、研究与自己的设备。协议来自公开的社区逆向成果，固件升级后可能失效。
 
+## 界面截图
+
+<p align="center">
+  <img src="docs/screenshots/home.png" width="260" alt="首页" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/device.png" width="260" alt="设备" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/log.png" width="260" alt="运行日志" />
+</p>
+
+> 截图使用示例数据（设备信息、步数、心率、睡眠均为虚构演示值），仅用于展示界面效果；实际界面显示的是连接手环/云端后读取到的真实数据。
+
 ## 功能
 
 - **经典蓝牙连接与鉴权**：WinRT 配对 → RFCOMM SPP → V1 版本探测 → V2 帧协议 → `AUTH_VERIFY / AUTH_CONFIRM`（AES-CCM / AES-CTR / HKDF，auth key + `phone_id`）
@@ -36,6 +48,7 @@ web/app.css       # 样式（暖纸底 + 深色活动主卡 + 珊瑚橙强调色
 web/app.js        # 原生 JS：SSE 渲染、睡眠/心率曲线、按钮交互
 start-ui.bat      # Windows 双击启动
 requirements.txt  # Python 依赖
+docs/screenshots/ # README 界面截图（示例数据）
 ```
 
 ## 环境要求
