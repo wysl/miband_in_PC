@@ -104,11 +104,13 @@ jobs:
           Compress-Archive -Path "$portDir\*" -DestinationPath "$out\MiBand-PC_${ver}_x64-portable.zip" -Force
           Remove-Item -Recurse -Force $portDir
 
-          # 3. SHA256 checksums
-          Get-ChildItem $out -File | ForEach-Object {
+          # 3. SHA256 checksums (materialize file list before creating SHA256SUMS.txt)
+          $artifactFiles = Get-ChildItem $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" }
+          $sums = $artifactFiles | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
-          } | Out-File -FilePath "$out\SHA256SUMS.txt" -Encoding ascii
+          }
+          $sums | Out-File -FilePath "$out\SHA256SUMS.txt" -Encoding ascii
 
           Get-ChildItem $out | Format-Table Name, Length -AutoSize
 
