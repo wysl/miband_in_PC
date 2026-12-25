@@ -1,5 +1,7 @@
 # MiBand PC（`miband_in_PC`）
 
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
+
 > 在 Windows 上通过 **蓝牙经典 SPP（RFCOMM）** 直连小米手环 9 / 10 / 11（Xiaomi Vela / Protobuf）的轻量本地伴侣应用。  
 > 实时心率步数监控 · 30 天云端与本地健康趋势 · Tauri 2 原生桌面窗口（含系统托盘）· 零外部前端依赖。
 
@@ -184,4 +186,6 @@ pnpm tauri build                      # 输出 NSIS 安装包与便携版 exe
 - 协议实现参考并移植自以下开源项目，特此致谢：
   - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge)（AGPL-3.0）
   - [miband-hack](https://github.com/ptrinh/miband-hack)（AGPL-3.0-or-later）
-- 本项目遵循 **AGPL-3.0** 协议发布，详见 [LICENSE](LICENSE)。
+- 本项目以 [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc)（`LicenseRef-MITNC-1.0`）发布，完整许可与上游致谢说明详见 [LICENSE](LICENSE)。
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness) [![](https://img.shields.io/badge/powered_by-%E5%93%88%E5%9F%BA%E7%B1%B3-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)](https://github.com/google-gemini/gemini-cli)
