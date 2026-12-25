@@ -10,7 +10,7 @@
     device: { name: "Xiaomi Smart Band", model: "—", firmware: "—", serial: "—", address: "", battery: 0, batteryState: 0 },
     realtime: { steps: 0, calories: 0, standingHours: 0, heartRate: null, hrTime: "" },
     hrHistory: [],
-    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0, transport: "spp" },
+    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0, transport: "spp", overlayEnabled: false, overlayAlwaysOnTop: true, overlayTheme: "dark" },
     config: { address: "", hasKey: false, keyPreview: "", hasPhoneId: false },
     health: { sleep: null, sleepHistory: [], daily: {}, today: null, hourly: {} },
     log: [{ t: "预览模式：未连接本地服务", level: "warn" }],
@@ -920,6 +920,22 @@
     const trendsBanner = $("trendsCloudBanner");
     if (trendsBanner) trendsBanner.hidden = !!cloud.loggedIn;
 
+    // 桌面心率浮窗控件同步
+    const ovOn = !!sets.overlayEnabled;
+    const ovTop = sets.overlayAlwaysOnTop !== false;
+    const ovTheme = sets.overlayTheme === "moon" ? "moon" : "dark";
+    const qBtn = $("btnOverlayQuick");
+    if (qBtn) {
+      qBtn.classList.toggle("active", ovOn);
+      qBtn.textContent = ovOn ? "浮窗已开" : "浮窗";
+    }
+    if ($("setOverlayEnabled")) $("setOverlayEnabled").checked = ovOn;
+    if ($("setOverlayTop")) $("setOverlayTop").checked = ovTop;
+    const ovSeg = $("overlayThemeSeg");
+    if (ovSeg) {
+      ovSeg.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.theme === ovTheme));
+    }
+
     // hydrate settings & config inputs once so we don't clobber typing
     if (!settingsHydrated && s.settings) {
       settingsHydrated = true;
@@ -1035,6 +1051,38 @@
       if (!Number.isFinite(n) || n < 1000 || n > 100000) { toast("请输入 1,000 到 100,000 之间的数字"); return; }
       const res = await post("/api/settings", `每日步数目标已更新为 ${fmt(Math.round(n))} 步`, { stepGoal: Math.round(n) });
       if (res) $("setStepGoal").value = String(Math.round(n));
+    });
+
+    // 桌面心率浮窗控制
+    let popupWin = null;
+    const applyOverlay = async (patch, msg) => {
+      const res = await post("/api/overlay", msg, patch);
+      if (res && !res.native && "enabled" in patch) {
+        if (patch.enabled) {
+          popupWin = window.open("/overlay.html", "miband-overlay", "width=216,height=92,popup=yes");
+        } else if (popupWin && !popupWin.closed) {
+          popupWin.close();
+          popupWin = null;
+        }
+      }
+    };
+    $("btnOverlayQuick")?.addEventListener("click", () => {
+      const next = !state.settings?.overlayEnabled;
+      applyOverlay({ enabled: next }, next ? "已开启桌面心率浮窗（可鼠标拖拽位置）" : "已关闭桌面心率浮窗");
+    });
+    $("setOverlayEnabled")?.addEventListener("change", (e) => {
+      const next = !!e.target.checked;
+      applyOverlay({ enabled: next }, next ? "已开启桌面心率浮窗" : "已关闭桌面心率浮窗");
+    });
+    $("setOverlayTop")?.addEventListener("change", (e) => {
+      const next = !!e.target.checked;
+      applyOverlay({ alwaysOnTop: next }, next ? "浮窗已设为总在其他窗口之前" : "已取消浮窗置顶");
+    });
+    $("overlayThemeSeg")?.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const theme = btn.dataset.theme === "moon" ? "moon" : "dark";
+        applyOverlay({ theme }, theme === "moon" ? "浮窗底色已切换为月白色（5% 透明）" : "浮窗底色已切换为黑底色（5% 透明）");
+      });
     });
 
     // 保存偏好设置

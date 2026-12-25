@@ -2,7 +2,7 @@
 //! 等本地 HTTP/SSE 服务就绪后，用 WebView2 原生窗口加载现有网页界面。
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::os::windows::io::AsRawHandle;
@@ -207,6 +207,83 @@ fn error_page_url(log_path: &Path) -> String {
     format!("data:text/html;charset=utf-8,{}", percent_encode(&html))
 }
 
+fn apply_overlay_window(
+    app_handle: &tauri::AppHandle,
+    sidecar_port: u16,
+    enabled: Option<bool>,
+    always_on_top: Option<bool>,
+) {
+    let top = always_on_top.unwrap_or(true);
+    if let Some(win) = app_handle.get_webview_window("overlay") {
+        if let Some(aot) = always_on_top {
+            let _ = win.set_always_on_top(aot);
+        }
+        if let Some(en) = enabled {
+            if en {
+                let _ = win.show();
+            } else {
+                let _ = win.hide();
+            }
+        }
+        return;
+    }
+    if enabled != Some(true) {
+        return;
+    }
+    let url_str = format!("http://127.0.0.1:{}/overlay.html", sidecar_port);
+    let parsed: tauri::Url = match url_str.parse() {
+        Ok(u) => u,
+        Err(_) => return,
+    };
+    let _ = WebviewWindowBuilder::new(app_handle, "overlay", WebviewUrl::External(parsed))
+        .title("心率浮窗")
+        .inner_size(204.0, 78.0)
+        .position(48.0, 48.0)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(false)
+        .always_on_top(top)
+        .build();
+}
+
+fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, sidecar_port: u16) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let n = match stream.read(&mut buf) {
+                Ok(n) if n > 0 => n,
+                _ => continue,
+            };
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
+            let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+
+            if path == "/overlay/drag" {
+                let h = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    if let Some(w) = h.get_webview_window("overlay") {
+                        let _ = w.start_dragging();
+                    }
+                });
+            } else if path == "/overlay" {
+                let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                let enabled = v.get("enabled").and_then(|x| x.as_bool());
+                let always_on_top = v.get("alwaysOnTop").and_then(|x| x.as_bool());
+                let h = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    apply_overlay_window(&h, sidecar_port, enabled, always_on_top);
+                });
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
@@ -217,6 +294,11 @@ pub fn run() {
             let candidates = sidecar_candidates(app);
             let sidecar = candidates.iter().find(|p| p.is_file()).cloned();
             let port = free_port();
+            let ctl_listener = TcpListener::bind("127.0.0.1:0").ok();
+            let ctl_port = ctl_listener
+                .as_ref()
+                .and_then(|l| l.local_addr().ok())
+                .map(|a| a.port());
             let mut running: Option<(Child, Option<isize>)> = None;
             let mut failure_reason = String::new();
 
@@ -238,6 +320,9 @@ pub fn run() {
                     cmd.env("MIBAND_DATA_DIR", &dir);
                     cmd.env("PYTHONUTF8", "1");
                     cmd.env("PYTHONIOENCODING", "utf-8");
+                    if let Some(cp) = ctl_port {
+                        cmd.env("MIBAND_TAURI_CTL", format!("http://127.0.0.1:{}", cp));
+                    }
                     // 手环 MAC 地址：优先使用环境变量，其次读取数据目录下的 config.json
                     if std::env::var_os("MIBAND_ADDR").is_none() {
                         if let Ok(raw) = fs::read_to_string(dir.join("config.json")) {
@@ -302,6 +387,9 @@ pub fn run() {
             let log_path = dir.join("logs").join("sidecar.log");
             let url = if let Some((child, job)) = running {
                 app.manage(SidecarState::new(child, job));
+                if let Some(listener) = ctl_listener {
+                    spawn_control_server(listener, app.handle().clone(), port);
+                }
                 format!("http://127.0.0.1:{}/", port)
             } else {
                 append_log(&dir, &format!("startup failed: {}", failure_reason));
@@ -340,20 +428,44 @@ pub fn run() {
                 }
             }
 
-            // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可显示或完全退出
+            // 若上次已开启桌面心率浮窗，启动时自动恢复
+            if let Ok(raw) = fs::read_to_string(dir.join("state").join("settings.json")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if v.get("overlayEnabled").and_then(|x| x.as_bool()) == Some(true) {
+                        let aot = v.get("overlayAlwaysOnTop").and_then(|x| x.as_bool()).unwrap_or(true);
+                        apply_overlay_window(app.handle(), port, Some(true), Some(aot));
+                    }
+                }
+            }
+
+            // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可切换浮窗/显示主窗口/完全退出
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let overlay_item = MenuItem::with_id(app, "toggle_overlay", "显示/隐藏心率浮窗", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &overlay_item, &quit_item])?;
+            let sidecar_port_for_tray = port;
             let mut tray_builder = TrayIconBuilder::new()
                 .tooltip("小米手环 PC 伴侣")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app_handle.get_webview_window("main") {
                             let _ = w.show();
                             let _ = w.unminimize();
                             let _ = w.set_focus();
+                        }
+                    }
+                    "toggle_overlay" => {
+                        if let Some(w) = app_handle.get_webview_window("overlay") {
+                            let visible = w.is_visible().unwrap_or(false);
+                            if visible {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                            }
+                        } else {
+                            apply_overlay_window(app_handle, sidecar_port_for_tray, Some(true), Some(true));
                         }
                     }
                     "quit" => {

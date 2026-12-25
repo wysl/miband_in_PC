@@ -94,6 +94,7 @@
               心率
             </span>
             <span class="hr-range" id="hrRange"></span>
+            <button class="overlay-mini-btn" id="btnOverlayQuick" type="button" title="开启/关闭桌面心率浮窗（游戏挂件）">浮窗</button>
             <span class="mini" id="hrWhen">缓存</span>
           </div>
           <div class="hr-body">
@@ -375,6 +376,26 @@
           <button class="btn primary small-btn" id="btnQrLogin" type="button">扫码登录小米账号</button>
           <button class="btn ghost small-btn" id="btnQrCancel" type="button" hidden>取消扫码</button>
           <button class="btn ghost small-btn" id="btnCloudLogout" type="button" hidden>退出登录</button>
+        </div>
+      </article>
+
+      <!-- 桌面心率浮窗（游戏模式） -->
+      <article class="card form-card">
+        <h3>桌面心率浮窗（游戏挂件）</h3>
+        <div class="setting-row">
+          <div class="sr-text"><b>开启桌面悬浮心率</b><small>5% 透明底可拖拽浮窗，实时显示当前心率</small></div>
+          <label class="switch"><input id="setOverlayEnabled" type="checkbox"><span></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="sr-text"><b>总在其他窗口之前</b><small>置顶悬浮于游戏或桌面窗口上方</small></div>
+          <label class="switch"><input id="setOverlayTop" type="checkbox" checked><span></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="sr-text"><b>浮窗底色（5% 透明）</b><small>按游戏画面明暗切换月白色或黑底色</small></div>
+          <div class="seg-toggle" id="overlayThemeSeg" role="group" aria-label="浮窗底色">
+            <button class="seg-btn" type="button" data-theme="moon">月白色</button>
+            <button class="seg-btn active" type="button" data-theme="dark">黑底色</button>
+          </div>
         </div>
       </article>
 

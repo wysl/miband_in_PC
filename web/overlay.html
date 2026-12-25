@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>心率浮窗</title>
+  <style>
+    :root {
+      --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      --num: "Bahnschrift", "Segoe UI Variable Display", "DIN Alternate", "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: transparent !important;
+      overflow: hidden;
+      font-family: var(--font);
+    }
+    body {
+      display: flex; align-items: center; justify-content: center;
+      padding: 4px;
+    }
+    .pill {
+      position: relative;
+      width: 100%; height: 100%;
+      border-radius: 20px;
+      padding: 8px 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      cursor: grab;
+      transition: background .18s ease, border-color .18s ease;
+    }
+    .pill:active { cursor: grabbing; }
+
+    /* 黑底色 · 5% 透明 */
+    .pill[data-theme="dark"] {
+      background: rgba(12, 13, 16, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85), 0 0 10px rgba(0, 0, 0, 0.55);
+    }
+    .pill[data-theme="dark"] .unit,
+    .pill[data-theme="dark"] .sub { color: rgba(255, 255, 255, 0.84); }
+
+    /* 月白色 · 5% 透明 */
+    .pill[data-theme="moon"] {
+      background: rgba(238, 244, 250, 0.05);
+      border: 1px solid rgba(226, 236, 248, 0.34);
+      color: #f4f8fd;
+      text-shadow: 0 1px 4px rgba(15, 23, 42, 0.72), 0 0 8px rgba(15, 23, 42, 0.42);
+    }
+    .pill[data-theme="moon"] .unit,
+    .pill[data-theme="moon"] .sub { color: rgba(240, 246, 255, 0.88); }
+
+    .left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .heart {
+      width: 24px; height: 24px; flex: none;
+      color: #ff5a52;
+      filter: drop-shadow(0 1px 4px rgba(255, 68, 60, 0.55));
+    }
+    .heart.beat { animation: beat 1.1s ease-in-out infinite; }
+    @keyframes beat {
+      0%, 100% { transform: scale(1); }
+      22% { transform: scale(1.18); }
+      44% { transform: scale(0.96); }
+      65% { transform: scale(1.1); }
+    }
+    .val-wrap { display: flex; flex-direction: column; line-height: 1; }
+    .val-row { display: flex; align-items: baseline; gap: 4px; }
+    .num {
+      font-family: var(--num);
+      font-size: 34px; font-weight: 700;
+      letter-spacing: 0.3px;
+      font-variant-numeric: tabular-nums;
+    }
+    .unit { font-size: 11.5px; font-weight: 600; }
+    .sub { font-size: 10px; margin-top: 3px; opacity: 0.85; font-variant-numeric: tabular-nums; }
+
+    /* 悬停快捷工具（平时隐藏，打游戏完全不遮挡） */
+    .tools {
+      position: absolute; top: 5px; right: 7px;
+      display: flex; align-items: center; gap: 4px;
+      opacity: 0; pointer-events: none;
+      transition: opacity .16s ease;
+    }
+    .pill:hover .tools { opacity: 1; pointer-events: auto; }
+    .tbtn {
+      width: 20px; height: 20px; border-radius: 7px; border: 0;
+      background: rgba(15, 18, 24, 0.52); color: #fff;
+      display: grid; place-items: center; cursor: pointer;
+      font-size: 11px; line-height: 1; padding: 0;
+    }
+    .tbtn:hover { background: rgba(255, 107, 26, 0.85); }
+    .tbtn.active { background: rgba(255, 107, 26, 0.78); }
+    .tbtn svg { width: 11px; height: 11px; }
+  </style>
+</head>
+<body>
+  <div class="pill" id="pill" data-theme="dark">
+    <div class="left">
+      <svg class="heart" id="heartIcon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 20.5s-7.6-4.6-7.6-10.7A4.3 4.3 0 0 1 12 7.1a4.3 4.3 0 0 1 7.6 2.7c0 6.1-7.6 10.7-7.6 10.7Z" fill="currentColor"/>
+      </svg>
+      <div class="val-wrap">
+        <div class="val-row">
+          <span class="num" id="hrNum">--</span>
+          <span class="unit">bpm</span>
+        </div>
+        <span class="sub" id="hrSub">等待实时心率</span>
+      </div>
+    </div>
+    <div class="tools" id="tools">
+      <button class="tbtn" id="btnPin" type="button" title="切换总在最前">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M9 4h6l1 6 2 2v2h-5v6l-1 1-1-1v-6H6v-2l2-2 1-6Z" fill="currentColor"/></svg>
+      </button>
+      <button class="tbtn" id="btnTheme" type="button" title="切换月白/黑底">◐</button>
+      <button class="tbtn" id="btnClose" type="button" title="关闭浮窗">×</button>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      let cur = { theme: "dark", alwaysOnTop: true };
+
+      function apply(s) {
+        const rt = s.realtime || {}, sets = s.settings || {};
+        cur.theme = sets.overlayTheme === "moon" ? "moon" : "dark";
+        cur.alwaysOnTop = sets.overlayAlwaysOnTop !== false;
+        $("pill").dataset.theme = cur.theme;
+        $("btnPin").classList.toggle("active", cur.alwaysOnTop);
+        $("btnPin").title = cur.alwaysOnTop ? "总在最前：已开启（点击关闭）" : "总在最前：已关闭（点击开启）";
+
+        const hr = rt.heartRate;
+        const has = typeof hr === "number" && hr > 10;
+        $("hrNum").textContent = has ? String(hr) : "--";
+        $("heartIcon").classList.toggle("beat", !!s.streaming && has);
+        if (s.streaming && has) {
+          $("hrSub").textContent = `实时 · ${rt.lastRealtimeAt || rt.hrTime || "推送中"}`;
+        } else if (s.connected) {
+          $("hrSub").textContent = has ? `已连接 · ${rt.hrTime || ""}` : "等待心率…";
+        } else {
+          $("hrSub").textContent = has ? `缓存 · ${rt.hrTime || s.lastSync || ""}` : "未连接";
+        }
+      }
+
+      async function post(path, body) {
+        try {
+          await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+        } catch (_) {}
+      }
+
+      // 拖拽移动浮窗（点击右上角工具按钮时不触发拖拽）
+      $("pill").addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || e.target.closest("#tools")) return;
+        post("/api/overlay/drag");
+      });
+
+      $("btnPin").addEventListener("click", (e) => {
+        e.stopPropagation();
+        post("/api/overlay", { alwaysOnTop: !cur.alwaysOnTop });
+      });
+      $("btnTheme").addEventListener("click", (e) => {
+        e.stopPropagation();
+        post("/api/overlay", { theme: cur.theme === "dark" ? "moon" : "dark" });
+      });
+      $("btnClose").addEventListener("click", (e) => {
+        e.stopPropagation();
+        post("/api/overlay", { enabled: false });
+        if (window.opener) window.close();
+      });
+
+      fetch("/api/state", { cache: "no-store" }).then((r) => r.json()).then(apply).catch(() => {});
+      if (window.EventSource) {
+        const es = new EventSource("/api/events");
+        es.onmessage = (ev) => { try { apply(JSON.parse(ev.data)); } catch (_) {} };
+      }
+    })();
+  </script>
+</body>
+</html>

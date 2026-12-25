@@ -1,7 +1,7 @@
 {
   "name": "miband-in-pc",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Xiaomi Smart Band 11 PC companion (Tauri 2 + Python sidecar)",
   "scripts": {
     "tauri": "tauri",

@@ -59,6 +59,9 @@ DEFAULT_SETTINGS = {
     "autoReconnect": False,
     "hrAlertMax": 0,
     "transport": "spp",  # spp | ble | auto
+    "overlayEnabled": False,
+    "overlayAlwaysOnTop": True,
+    "overlayTheme": "dark",  # moon | dark
 }
 
 
@@ -110,6 +113,10 @@ def _read_settings() -> dict:
     out["autoReconnect"] = bool(out["autoReconnect"])
     if out.get("transport") not in ("spp", "ble", "auto"):
         out["transport"] = "spp"
+    out["overlayEnabled"] = bool(out.get("overlayEnabled", False))
+    out["overlayAlwaysOnTop"] = bool(out.get("overlayAlwaysOnTop", True))
+    if out.get("overlayTheme") not in ("moon", "dark"):
+        out["overlayTheme"] = "dark"
     return out
 
 
@@ -245,6 +252,7 @@ class Service:
             "source": "cache",
             "timeSynced": False,
             "settings": settings,
+            "tauriDesktop": bool(os.environ.get("MIBAND_TAURI_CTL")),
             "config": {
                 "address": addr,
                 "hasKey": key_meta["hasKey"],
@@ -435,6 +443,12 @@ class Service:
             cur["hrAlertMax"] = max(0, min(220, int(data["hrAlertMax"])))
         if "transport" in data and data["transport"] in ("spp", "ble", "auto"):
             cur["transport"] = data["transport"]
+        if "overlayEnabled" in data:
+            cur["overlayEnabled"] = bool(data["overlayEnabled"])
+        if "overlayAlwaysOnTop" in data:
+            cur["overlayAlwaysOnTop"] = bool(data["overlayAlwaysOnTop"])
+        if "overlayTheme" in data and data["overlayTheme"] in ("moon", "dark"):
+            cur["overlayTheme"] = data["overlayTheme"]
         _write_settings(cur)
         self.patch(settings=cur)
         self.add_log(
@@ -445,6 +459,45 @@ class Service:
             "ok",
         )
         return cur
+
+    def _notify_tauri(self, path: str, payload: dict) -> bool:
+        ctl = os.environ.get("MIBAND_TAURI_CTL", "").strip().rstrip("/")
+        if not ctl:
+            return False
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                f"{ctl}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as r:
+                return r.status == 200
+        except Exception as e:
+            self.add_log(f"通知桌面外壳失败：{type(e).__name__}", "warn")
+            return False
+
+    def update_overlay(self, data: dict) -> dict:
+        with self.lock:
+            cur = dict(self.state.get("settings") or DEFAULT_SETTINGS)
+        if "enabled" in data:
+            cur["overlayEnabled"] = bool(data["enabled"])
+        if "alwaysOnTop" in data:
+            cur["overlayAlwaysOnTop"] = bool(data["alwaysOnTop"])
+        if "theme" in data and data["theme"] in ("moon", "dark"):
+            cur["overlayTheme"] = data["theme"]
+        _write_settings(cur)
+        self.patch(settings=cur)
+        native_ok = self._notify_tauri("/overlay", {
+            "enabled": cur["overlayEnabled"],
+            "alwaysOnTop": cur["overlayAlwaysOnTop"],
+            "theme": cur["overlayTheme"],
+        })
+        return {"settings": cur, "native": native_ok}
+
+    def start_overlay_drag(self) -> bool:
+        return self._notify_tauri("/overlay/drag", {})
 
     def update_config(self, data: dict) -> dict:
         addr = str(data.get("address") or "").strip()
@@ -1371,6 +1424,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/settings":
                 res = self.svc.update_settings(body)
                 return self._json({"ok": True, "settings": res})
+            elif path == "/api/overlay":
+                res = self.svc.update_overlay(body)
+                return self._json({"ok": True, **res})
+            elif path == "/api/overlay/drag":
+                ok = self.svc.start_overlay_drag()
+                return self._json({"ok": ok})
             elif path == "/api/config":
                 res = self.svc.update_config(body)
                 return self._json({"ok": True, "config": res})
