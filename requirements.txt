@@ -1,5 +1,6 @@
 bleak>=0.22
 cryptography>=41
+mi-fitness @ git+https://github.com/wenxixixi-miao/mi-fitness.git
 winrt-Windows.Devices.Bluetooth
 winrt-Windows.Devices.Bluetooth.Advertisement
 winrt-Windows.Devices.Bluetooth.GenericAttributeProfile

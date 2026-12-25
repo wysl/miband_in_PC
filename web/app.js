@@ -28,6 +28,7 @@
   let lastHrAlertAt = 0;
   let settingsHydrated = false;
   let configHydrated = false;
+  let lastQrVerShown = 0;
   let lastTrendsKey = "";
   let stepsRangeDays = 7;
   let calRangeDays = 7;
@@ -886,6 +887,39 @@
     ds.dataset.state = pstate;
     $("deviceStateText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? (streaming ? "已连接 · 实时流运行中" : "已连接 · 实时读取") : (s.reconnecting ? "断开 · 自动重连中…" : "未连接 · 显示缓存数据");
 
+    // Xiaomi cloud login card & trends banner
+    const cloud = s.cloud || { loggedIn: false, uid: "", qrState: "idle", qrHint: "", qrVer: 0 };
+    const cloudCard = $("cloudCard");
+    if (cloudCard) {
+      cloudCard.dataset.logged = cloud.loggedIn ? "true" : "false";
+      $("cloudTag").textContent = cloud.loggedIn ? "已登录" : "未登录";
+      const qrActive = cloud.qrState === "loading" || cloud.qrState === "ready" || cloud.qrState === "syncing";
+      if (cloud.qrHint && (qrActive || cloud.qrState === "error")) {
+        $("cloudSub").textContent = cloud.qrHint;
+      } else if (cloud.loggedIn) {
+        $("cloudSub").textContent = `已登录小米账号（UID ${cloud.uid || "已绑定"}）· 可同步 30 天云端历史`;
+      } else {
+        $("cloudSub").textContent = "未登录 · 扫码登录后可同步 30 天历史并自动获取手环密钥";
+      }
+      const qrBox = $("qrBox");
+      if (cloud.qrState === "ready" && cloud.qrVer > 0) {
+        qrBox.hidden = false;
+        if (cloud.qrVer !== lastQrVerShown) {
+          lastQrVerShown = cloud.qrVer;
+          $("qrImg").src = `/api/cloud/qr.png?v=${cloud.qrVer}&t=${Date.now()}`;
+        }
+        $("qrHint").textContent = cloud.qrHint || "请用手机扫码并确认登录";
+      } else {
+        qrBox.hidden = true;
+      }
+      $("btnQrLogin").textContent = qrActive ? (cloud.qrState === "ready" ? "刷新二维码" : "正在处理…") : (cloud.loggedIn ? "重新扫码登录" : "扫码登录小米账号");
+      $("btnQrLogin").disabled = cloud.qrState === "loading" || cloud.qrState === "syncing";
+      $("btnQrCancel").hidden = !qrActive;
+      $("btnCloudLogout").hidden = !cloud.loggedIn || qrActive;
+    }
+    const trendsBanner = $("trendsCloudBanner");
+    if (trendsBanner) trendsBanner.hidden = !!cloud.loggedIn;
+
     // hydrate settings & config inputs once so we don't clobber typing
     if (!settingsHydrated && s.settings) {
       settingsHydrated = true;
@@ -972,6 +1006,19 @@
     for (const id of ["btnHealthHome", "btnHealth2", "btnSleepRefresh", "btnTrendsSync"]) {
       $(id)?.addEventListener("click", syncHealth);
     }
+    $("trendsCloudBanner")?.addEventListener("click", () => {
+      switchTab("device");
+      $("cloudCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    $("btnQrLogin")?.addEventListener("click", () => {
+      toast("正在向小米服务器申请登录二维码…", 2600);
+      post("/api/cloud/qr-start");
+    });
+    $("btnQrCancel")?.addEventListener("click", () => post("/api/cloud/qr-cancel", "已取消扫码登录"));
+    $("btnCloudLogout")?.addEventListener("click", () => {
+      if (!confirm("确定退出小米账号吗？退出后将删除本地 token.json，无法同步云端历史。")) return;
+      post("/api/cloud/logout", "已退出小米账号");
+    });
     $("btnRepair")?.addEventListener("click", () => {
       if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
       toast("新连接 / 重新匹配：删除旧配对 → 手环屏幕点“允许” → 连接", 4000);

@@ -66,14 +66,22 @@ def main() -> int:
     if py3t.exists():
         cmd += ["--add-binary", f"{py3t};."]
 
-    # 可选：云端睡眠（mi-fitness 本地包）
+    # 云端同步与扫码登录（优先本地 mi-fitness/src，否则使用已 pip 安装的 mi_fitness 包）
     mf_env = os.environ.get("MIFITNESS_SRC")
     mf_src = pathlib.Path(mf_env) if mf_env else (ROOT.parent.parent / "mi-fitness" / "src")
     if mf_src.exists():
         cmd += ["--paths", str(mf_src), "--collect-all", "mi_fitness"]
-        print(f"[build_sidecar] 打包可选云端睡眠依赖：{mf_src}")
+        print(f"[build_sidecar] bundling local mi-fitness from {mf_src}")
     else:
-        print("[build_sidecar] 未找到 mi-fitness/src，跳过云端睡眠依赖（手环功能不受影响）")
+        try:
+            import importlib.util
+            if importlib.util.find_spec("mi_fitness") is not None:
+                cmd += ["--collect-all", "mi_fitness"]
+                print("[build_sidecar] bundling installed mi_fitness package")
+            else:
+                print("[build_sidecar] mi_fitness not installed, skipping cloud module")
+        except Exception:
+            print("[build_sidecar] mi_fitness check failed, skipping cloud module")
 
     cmd.append(str(ENTRY))
     print("[build_sidecar] " + " ".join(cmd))

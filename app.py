@@ -115,6 +115,28 @@ def _write_settings(settings: dict):
     (STATE / "settings.json").write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _find_token_path() -> pathlib.Path | None:
+    for p in (ROOT / "token.json", SOURCE_ROOT.parent / "token.json", STATE / "owner_token.json"):
+        if p.exists():
+            return p
+    return None
+
+
+def _read_cloud_meta() -> dict:
+    """返回小米账号云端登录状态（脱敏，仅返回是否已登录与脱敏 UID）。"""
+    tp = _find_token_path()
+    meta = {"loggedIn": False, "uid": "", "qrState": "idle", "qrHint": "", "qrVer": 0}
+    if tp is None:
+        return meta
+    try:
+        data = json.loads(tp.read_text(encoding="utf-8"))
+        uid = str(data.get("user_id") or data.get("userId") or "")
+        if uid:
+            meta["loggedIn"] = True
+            meta["uid"] = f"{uid[:3]}****{uid[-3:]}" if len(uid) > 6 else uid
+    except Exception:
+        pass
+    return meta
 def _read_key_meta() -> dict:
     """只返回脱敏后的密钥状态与设备元信息，绝不向前端暴露明文 auth key。"""
     meta = {"hasKey": False, "keyPreview": "", "hasPhoneId": False, "name": "", "mac": "", "model": ""}
@@ -180,6 +202,8 @@ class Service:
         self.stream_task: asyncio.Task | None = None
         self.battery_task: asyncio.Task | None = None
         self.reconnect_task: asyncio.Task | None = None
+        self.qr_task: asyncio.Task | None = None
+        self._qr_png: bytes = b""
         self._manual_disconnect = False
         self._last_cache_save = 0.0
         self.subscribers: set = set()
@@ -224,6 +248,7 @@ class Service:
                 "keyPreview": key_meta["keyPreview"],
                 "hasPhoneId": key_meta["hasPhoneId"],
             },
+            "cloud": _read_cloud_meta(),
             "log": [],
         }
         # 从上一次真实运行保存的缓存中恢复设备信息与实时测量值
@@ -491,6 +516,180 @@ class Service:
     def scan_ble_sync(self, seconds: float = 5.0) -> list[dict]:
         fut = self.submit(self._scan_ble(seconds))
         return fut.result(timeout=seconds + 8.0)
+
+    # ------------------------------------------------------------ Xiaomi cloud QR login
+    def _patch_cloud(self, **kw):
+        with self.lock:
+            self.state.setdefault("cloud", _read_cloud_meta()).update(kw)
+        self._broadcast()
+
+    def get_qr_png(self) -> bytes:
+        with self.lock:
+            return self._qr_png
+
+    async def _qr_login_flow(self):
+        """在后台执行小米账号扫码登录：下载二维码 → 等待手机扫码 → 保存 token → 自动拉取手环密钥与云端历史。"""
+        root_parent = SOURCE_ROOT.parent
+        mf_src = root_parent / "mi-fitness" / "src"
+        if mf_src.exists() and str(mf_src) not in sys.path:
+            sys.path.insert(0, str(mf_src))
+        self._patch_cloud(qrState="loading", qrHint="正在获取小米登录二维码…")
+        self.add_log("开始小米账号扫码登录：正在获取二维码…")
+        try:
+            import httpx
+            from mi_fitness.auth import XiaomiAuth
+            from mi_fitness import MiHealthClient
+        except Exception as e:
+            msg = f"当前环境缺少 mi_fitness 云端模块：{type(e).__name__}: {e}"
+            self._patch_cloud(qrState="error", qrHint=msg)
+            self.add_log(msg, "err")
+            return
+
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as hc:
+                async def on_qr(qr_image_url: str, login_url: str):
+                    png = b""
+                    try:
+                        r = await hc.get(qr_image_url)
+                        if r.status_code == 200 and r.content:
+                            png = r.content
+                    except Exception:
+                        png = b""
+                    if not png and login_url:
+                        try:
+                            import qrcode
+                            img = qrcode.make(login_url)
+                            buf = io.BytesIO()
+                            img.save(buf, format="PNG")
+                            png = buf.getvalue()
+                        except Exception:
+                            pass
+                    if not png:
+                        raise RuntimeError("无法获取登录二维码图片")
+                    with self.lock:
+                        self._qr_png = png
+                        ver = int(self.state.get("cloud", {}).get("qrVer") or 0) + 1
+                    self._patch_cloud(qrState="ready", qrHint="请用手机（微信 / 小米运动健康 / 浏览器）扫码并确认登录", qrVer=ver)
+                    self.add_log("小米登录二维码已生成，请使用手机扫码确认", "ok")
+
+                async with XiaomiAuth() as auth:
+                    await auth.login_qr(qr_callback=on_qr, max_wait=240)
+                    ROOT.mkdir(parents=True, exist_ok=True)
+                    STATE.mkdir(parents=True, exist_ok=True)
+                    token_dst = ROOT / "token.json"
+                    auth.save_token(token_dst)
+                    auth.save_token(STATE / "owner_token.json")
+                    uid = str(getattr(auth.token, "user_id", "") or "")
+                    self.add_log(f"小米账号登录成功（UID={uid[:3]}****{uid[-3:] if len(uid) > 6 else uid}）", "ok")
+
+            # 自动拉取该账号下绑定的手环密钥与 MAC
+            self._patch_cloud(qrState="syncing", qrHint="登录成功，正在自动读取手环密钥与云端历史…")
+            try:
+                client = MiHealthClient.from_token(ROOT / "token.json")
+                resp = await client._request("POST", "/app/v1/source/get_source_list", params={"page_size": 50, "status": 1})
+                lst = ((resp.get("result") or {}).get("list")) or []
+                saved = []
+                first_mac = ""
+                for src in lst:
+                    detail = src.get("detail") or {}
+                    if isinstance(detail, str):
+                        try:
+                            detail = json.loads(detail)
+                        except Exception:
+                            detail = {}
+                    key = None
+                    for f in ("encrypt_key", "encryptKey", "auth_key", "authKey", "token"):
+                        v = detail.get(f)
+                        if isinstance(v, str) and len(v.strip().lower().removeprefix("0x")) == 32:
+                            key = v.strip().lower().removeprefix("0x")
+                            break
+                    mac = str(detail.get("mac") or src.get("mac") or "").strip()
+                    if mac and key and not first_mac:
+                        first_mac = _normalize_mac(mac)
+                    saved.append({
+                        "name": src.get("name"),
+                        "model": src.get("model"),
+                        "did": src.get("did") or src.get("identifier"),
+                        "mac": _normalize_mac(mac) if mac else "",
+                        "key": key,
+                        "phone_id": detail.get("phone_id") or detail.get("virtualAppID") or "",
+                    })
+                if any(r.get("key") for r in saved):
+                    (STATE / "band_key.json").write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+                    if first_mac and not resolve_band_address():
+                        cfg = _read_config()
+                        cfg["address"] = first_mac
+                        _write_config(cfg)
+                    new_addr = resolve_band_address()
+                    km = _read_key_meta()
+                    self.patch_device(address=new_addr, name=km["name"] or self.state["device"]["name"])
+                    self.patch(config={
+                        "address": new_addr,
+                        "hasKey": km["hasKey"],
+                        "keyPreview": km["keyPreview"],
+                        "hasPhoneId": km["hasPhoneId"],
+                    })
+                    self.add_log(f"已自动获取手环密钥（共 {len(saved)} 台设备）", "ok")
+            except Exception as e:
+                self.add_log(f"自动读取手环密钥失败（不影响云端同步）：{type(e).__name__}: {str(e)[:120]}", "warn")
+
+            # 自动拉取一次近 30 天云端历史
+            try:
+                await health_mod.sync_cloud_health(days=30, sleep_days=7, log_fn=self.add_log)
+                self._refresh_health_state()
+            except Exception as e:
+                self.add_log(f"登录后云端数据同步失败：{type(e).__name__}: {str(e)[:120]}", "warn")
+
+            meta = _read_cloud_meta()
+            meta["qrState"] = "done"
+            meta["qrHint"] = "已登录小米账号并完成云端同步"
+            with self.lock:
+                self._qr_png = b""
+                self.state["cloud"] = meta
+            self._broadcast()
+        except asyncio.CancelledError:
+            with self.lock:
+                self._qr_png = b""
+            self._patch_cloud(qrState="idle", qrHint="已取消扫码登录")
+        except Exception as e:  # noqa: BLE001
+            with self.lock:
+                self._qr_png = b""
+            self._patch_cloud(qrState="error", qrHint=f"扫码登录失败：{type(e).__name__}: {str(e)[:120]}")
+            self.add_log(f"小米账号扫码登录失败：{type(e).__name__}: {str(e)[:160]}", "err")
+
+    async def _start_qr_login(self):
+        if self.qr_task is not None and not self.qr_task.done():
+            self.qr_task.cancel()
+            try:
+                await self.qr_task
+            except Exception:
+                pass
+        self.qr_task = asyncio.create_task(self._qr_login_flow())
+
+    async def _cancel_qr_login(self):
+        if self.qr_task is not None and not self.qr_task.done():
+            self.qr_task.cancel()
+            try:
+                await self.qr_task
+            except Exception:
+                pass
+        self.qr_task = None
+        with self.lock:
+            self._qr_png = b""
+        self._patch_cloud(qrState="idle", qrHint="")
+
+    async def _cloud_logout(self):
+        await self._cancel_qr_login()
+        for p in (ROOT / "token.json", STATE / "owner_token.json"):
+            try:
+                if p.exists():
+                    p.unlink()
+            except Exception:
+                pass
+        with self.lock:
+            self.state["cloud"] = _read_cloud_meta()
+        self._broadcast()
+        self.add_log("已退出小米账号（已删除本地 token）", "warn")
 
     # ------------------------------------------------------------ actions (run on worker loop)
     def _cancel_reconnect_task(self):
@@ -980,6 +1179,15 @@ class Service:
     def trigger_disconnect(self):
         self.submit(self._disconnect())
 
+    def trigger_qr_start(self):
+        self.submit(self._start_qr_login())
+
+    def trigger_qr_cancel(self):
+        self.submit(self._cancel_qr_login())
+
+    def trigger_cloud_logout(self):
+        self.submit(self._cloud_logout())
+
 
 class _StateLogHandler(logging.Handler):
     def __init__(self, svc: Service):
@@ -1023,6 +1231,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._sse()
         if path == "/api/state":
             return self._send_bytes(self.svc.snapshot_bytes(), "application/json; charset=utf-8")
+        if path == "/api/cloud/qr.png":
+            png = self.svc.get_qr_png()
+            if not png:
+                return self._json({"error": "no qr"}, 404)
+            return self._send_bytes(png, "image/png")
         if path == "/api/export/health.json":
             data = json.dumps(health_mod.load_health(), ensure_ascii=False, indent=2).encode("utf-8")
             return self._send_bytes(
@@ -1128,6 +1341,12 @@ class Handler(BaseHTTPRequestHandler):
                 secs = float(body.get("seconds", 5.0))
                 devices = self.svc.scan_ble_sync(secs)
                 return self._json({"ok": True, "devices": devices})
+            elif path == "/api/cloud/qr-start":
+                self.svc.trigger_qr_start()
+            elif path == "/api/cloud/qr-cancel":
+                self.svc.trigger_qr_cancel()
+            elif path == "/api/cloud/logout":
+                self.svc.trigger_cloud_logout()
             else:
                 return self._json({"ok": False, "error": "unknown endpoint"}, 404)
             return self._json({"ok": True})

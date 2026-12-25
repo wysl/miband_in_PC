@@ -359,6 +359,30 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
 .sleep-legend .sd, .chart-legend .sd { width: 6px; height: 6px; border-radius: 50%; flex: none; display: inline-block; }
 .sleep-legend b { font-weight: 600; color: var(--ink); }
 
+/* ───────────── Xiaomi cloud QR login ───────────── */
+.cloud-banner {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 12px; padding: 11px 14px; border-radius: 16px;
+  border: 1px solid #ffd7ba; background: linear-gradient(135deg, #fff6ec, #ffeedf);
+  color: var(--ink-2); font-size: 12px; text-align: left; cursor: pointer;
+}
+.cloud-banner b { color: var(--accent-deep); white-space: nowrap; flex: none; }
+.cloud-banner[hidden] { display: none; }
+.cloud-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.cloud-head h3 { margin: 0 0 3px; }
+.cloud-sub { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.cloud-card[data-logged="true"] #cloudTag { background: var(--mint-soft); color: #05685d; }
+.qr-box {
+  margin: 12px 0 4px; padding: 14px; border-radius: 16px;
+  background: #faf7f2; border: 1px solid var(--line);
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+}
+.qr-box[hidden] { display: none; }
+.qr-box img { width: 176px; height: 176px; border-radius: 12px; background: #fff; padding: 8px; box-shadow: 0 4px 14px -8px rgba(0, 0, 0, .25); }
+.qr-hint { margin: 0; font-size: 11.5px; color: var(--ink-2); text-align: center; }
+.cloud-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.cloud-actions .btn[hidden] { display: none; }
+
 /* ───────────── trends summary strip ───────────── */
 .summary-strip {
   display: grid;

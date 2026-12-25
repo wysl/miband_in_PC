@@ -581,9 +581,6 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
         mm = _re.search(r"UID:\s*(\d+)", str(m))
         if mm:
             uids.append(int(mm.group(1)))
-    if not uids:
-        log.warning("云端健康同步：账号下没有可读取的亲友数据")
-        return result
     try:
         owner = json.loads((STATE / "owner_token.json").read_text(encoding="utf-8"))
         owner_uid = int(owner.get("user_id") or 0)
@@ -591,6 +588,16 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
             uids = [owner_uid]
     except Exception:
         pass
+    if not uids:
+        try:
+            own_uid = int(getattr(getattr(client, "auth", None), "token", None).user_id or 0)
+            if own_uid:
+                uids = [own_uid]
+        except Exception:
+            pass
+    if not uids:
+        log.warning("云端健康同步：账号下没有可读取的数据")
+        return result
 
     today = dt.datetime.now(CN).date()
     span_days = max(7, min(60, int(days)))

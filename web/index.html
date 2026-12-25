@@ -182,6 +182,11 @@
         </div>
       </div>
 
+      <button class="cloud-banner" id="trendsCloudBanner" type="button" hidden>
+        <span>未登录小米账号 · 登录后可自动拉取近 30 天云端历史与睡眠</span>
+        <b>去扫码登录 →</b>
+      </button>
+
       <!-- 本周 vs 上周小结 -->
       <div class="summary-strip" id="weeklySummary">
         <div class="sum-tile">
@@ -352,6 +357,26 @@
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3M19.5 12a7.5 7.5 0 0 1-12.8 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.6v3.2h-3.2M6.4 20.4v-3.2h3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         新连接 / 重新匹配（删除旧配对 → 重新配对）
       </button>
+
+      <!-- 小米账号扫码登录（云端同步 + 自动获取手环密钥） -->
+      <article class="card form-card cloud-card" id="cloudCard">
+        <div class="cloud-head">
+          <div>
+            <h3>小米账号与云端同步</h3>
+            <p class="cloud-sub" id="cloudSub">未登录 · 扫码登录后可同步 30 天历史并自动获取手环密钥</p>
+          </div>
+          <span class="tag" id="cloudTag">未登录</span>
+        </div>
+        <div class="qr-box" id="qrBox" hidden>
+          <img id="qrImg" alt="小米账号登录二维码">
+          <p class="qr-hint" id="qrHint">请用手机扫码确认登录</p>
+        </div>
+        <div class="cloud-actions">
+          <button class="btn primary small-btn" id="btnQrLogin" type="button">扫码登录小米账号</button>
+          <button class="btn ghost small-btn" id="btnQrCancel" type="button" hidden>取消扫码</button>
+          <button class="btn ghost small-btn" id="btnCloudLogout" type="button" hidden>退出登录</button>
+        </div>
+      </article>
 
       <!-- 偏好设置 -->
       <article class="card form-card">

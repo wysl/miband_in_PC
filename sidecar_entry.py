@@ -19,7 +19,10 @@ from bleak import BleakScanner  # noqa: F401
 
 # 可选：同账号云端睡眠摘要（缺少 mi_fitness 时不影响手环核心功能）
 try:
+    import httpx  # noqa: F401
+    import qrcode  # noqa: F401
     import mi_fitness  # noqa: F401
+    import mi_fitness.auth  # noqa: F401
     import mi_fitness.auth.manager  # noqa: F401
     import mi_fitness.client.api  # noqa: F401
 except Exception as exc:  # noqa: BLE001
