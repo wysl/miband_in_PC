@@ -135,7 +135,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "miband_get_trends",
         "description": (
             "Get multi-day health trends from MiBand PC: daily steps, calories, resting HR, SpO2, "
-            "recent 7-day sleep history, rolling 24-hour hourly steps/HR, and recent weight records."
+            "training load, vitality, recent 7-day sleep history, rolling 24-hour hourly steps/HR, "
+            "and recent weight records."
         ),
         "inputSchema": {
             "type": "object",
@@ -151,6 +152,42 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Include rolling 24-hour hourly steps & heart rate slots (default true).",
                     "default": True,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "miband_get_workouts",
+        "description": (
+            "Get detailed workout and training records (up to 12 months): sport type/category, "
+            "date & time window, duration, distance, pace, speed, steps, cadence, skip count/frequency, "
+            "calories, avg/max HR, 5-zone HR duration breakdown, training load, training effect, "
+            "and recovery time, plus monthly aggregates. Supports filtering by month (YYYY-MM), days, or category."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "month": {
+                    "type": "string",
+                    "description": "Optional month filter in YYYY-MM format (e.g. '2026-12').",
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "Optional lookback window in days (1-365) when month is not set.",
+                    "minimum": 1,
+                    "maximum": 365,
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional sport key or category filter (e.g. 'running', 'walking', 'rope_skipping', 'outdoor_hiking').",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max workout records to return (default 50, max 200).",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "default": 50,
                 },
             },
             "additionalProperties": False,
@@ -326,6 +363,50 @@ def _handle_tool(name: str, args: dict[str, Any]) -> Any:
         if include_h24 and "hourly24" in h:
             res["hourly24"] = h["hourly24"]
         return res
+
+    if name == "miband_get_workouts":
+        import time as _time
+        try:
+            st = _http_json("GET", "/api/state")
+            h = st.get("health") or {}
+            online = True
+        except ConnectionError:
+            cache = _read_local_cache()
+            h = cache.get("health") or {}
+            online = False
+        workouts = list(h.get("workouts") or [])
+        month_f = str(args.get("month") or "").strip()
+        cat_f = str(args.get("category") or "").strip().lower()
+        days_f = args.get("days")
+        limit = max(1, min(200, int(args.get("limit", 50))))
+        if month_f:
+            workouts = [w for w in workouts if str(w.get("month") or "").startswith(month_f)]
+        elif days_f is not None:
+            cutoff = int(_time.time()) - max(1, min(365, int(days_f))) * 86400
+            workouts = [w for w in workouts if int(w.get("startTime") or 0) >= cutoff]
+        if cat_f:
+            workouts = [
+                w for w in workouts
+                if cat_f in str(w.get("key") or "").lower() or cat_f in str(w.get("category") or "").lower()
+            ]
+        # Build monthly summary across matched records
+        by_month: dict[str, dict[str, Any]] = {}
+        for w in workouts:
+            ym = str(w.get("month") or "")
+            if not ym:
+                continue
+            m = by_month.setdefault(ym, {"month": ym, "count": 0, "durationSec": 0, "calories": 0, "distanceM": 0})
+            m["count"] += 1
+            m["durationSec"] += int(w.get("duration") or 0)
+            m["calories"] += int(w.get("calories") or 0)
+            m["distanceM"] += int(w.get("distance") or 0)
+        return {
+            "online": online,
+            "totalMatched": len(workouts),
+            "months": [by_month[k] for k in sorted(by_month.keys(), reverse=True)],
+            "workouts": workouts[:limit],
+            "updatedAt": h.get("updatedAt"),
+        }
 
     if name == "miband_sync_health":
         days = max(1, min(60, int(args.get("days", 30))))

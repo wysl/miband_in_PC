@@ -36,6 +36,9 @@
   let rhrRangeDays = 7;
   let spo2RangeDays = 7;
   let zoneRangeDays = 7;
+  let expandedWorkoutMonth = null;
+  let lastWorkoutsKey = "";
+  let stickySyncToast = false;
 
   function fmtClock(d) {
     const p = (n) => String(n).padStart(2, "0");
@@ -47,7 +50,12 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+    if (ms > 0) {
+      stickySyncToast = false;
+      toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+    } else {
+      stickySyncToast = true;
+    }
   }
 
   function computeGreeting(d) {
@@ -785,6 +793,238 @@
     }
   }
 
+  // ────────────────────────── workouts (monthly 2-col grid + expandable full-width bar)
+  const SPORT_META = {
+    outdoor_running: { name: "户外跑步", color: "#ff6b1a", kind: "distance" },
+    indoor_running: { name: "室内跑步", color: "#ff7f32", kind: "distance" },
+    running: { name: "跑步", color: "#ff6b1a", kind: "distance" },
+    outdoor_walking: { name: "户外健走", color: "#0e9f8d", kind: "distance" },
+    indoor_walking: { name: "室内健走", color: "#14b8a6", kind: "distance" },
+    walking: { name: "健走", color: "#0e9f8d", kind: "distance" },
+    outdoor_hiking: { name: "户外徒步", color: "#16a34a", kind: "distance" },
+    outdoor_riding: { name: "户外骑行", color: "#2563eb", kind: "riding" },
+    indoor_riding: { name: "室内骑行", color: "#3b82f6", kind: "riding" },
+    cycling: { name: "骑行", color: "#2563eb", kind: "riding" },
+    rope_skipping: { name: "跳绳", color: "#8b5cf6", kind: "skip" },
+    free_training: { name: "自由训练", color: "#ec4899", kind: "general" },
+    strength_training: { name: "力量训练", color: "#db2777", kind: "general" },
+    swimming: { name: "游泳", color: "#0284c7", kind: "distance" },
+    badminton: { name: "羽毛球", color: "#d97706", kind: "general" },
+    basketball: { name: "篮球", color: "#ea580c", kind: "general" },
+    yoga: { name: "瑜伽", color: "#9333ea", kind: "general" },
+  };
+  const WEEKDAYS_CN = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  function sportMeta(w) {
+    return SPORT_META[w.key] || SPORT_META[w.category] || { name: w.key || "运动训练", color: "#ff6b1a", kind: "general" };
+  }
+  function fmtSecDur(sec) {
+    sec = Math.round(Number(sec) || 0);
+    if (sec <= 0) return "--";
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    if (h > 0) return `${h}时${m}分`;
+    if (m > 0) return `${m}分${s ? s + "秒" : ""}`;
+    return `${s}秒`;
+  }
+  function fmtPace(secPerKm) {
+    const s = Math.round(Number(secPerKm) || 0);
+    if (s <= 0 || s > 3600) return "--";
+    return `${Math.floor(s / 60)}'${String(s % 60).padStart(2, "0")}"`;
+  }
+  function sportIconSvg(kind) {
+    if (kind === "skip") {
+      return `<svg viewBox="0 0 24 24" fill="none"><path d="M5 17c0-6 3-11 7-11s7 5 7 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="11" r="2" fill="currentColor"/><path d="M5 17v2M19 17v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+    }
+    if (kind === "riding") {
+      return `<svg viewBox="0 0 24 24" fill="none"><circle cx="6.5" cy="16" r="3.2" stroke="currentColor" stroke-width="1.8"/><circle cx="17.5" cy="16" r="3.2" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 16 10.5 9.5h4l3 6.5M10.5 9.5l2 6.5h-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+    if (kind === "distance") {
+      return `<svg viewBox="0 0 24 24" fill="none"><circle cx="14.5" cy="5" r="2" fill="currentColor"/><path d="M12 9 9.2 11.4l3 2.3-1.3 5.3M12 9l3.2 1.4 2.6-1M9.2 11.4 6 12.6M10.5 14.8 6.8 18.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" fill="none"><path d="M13 3 5.5 13h5.5l-1 8L18.5 11H13l0-8Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>`;
+  }
+
+  function buildWorkoutMetrics(w, meta) {
+    const ms = [];
+    if (meta.kind === "distance") {
+      if (w.distance > 0) ms.push(["距离", (w.distance / 1000).toFixed(2), "公里"]);
+      if (w.avgPace) ms.push(["平均配速", fmtPace(w.avgPace), "/km"]);
+      if (w.steps > 0) ms.push(["步数", fmt(w.steps), "步"]);
+      if (w.calories > 0) ms.push(["活动消耗", fmt(w.calories), "千卡"]);
+      if (w.avgHr) ms.push(["平均心率", `${w.avgHr}${w.maxHr ? "/" + w.maxHr : ""}`, "bpm"]);
+      if (w.avgCadence) ms.push(["步频", fmt(w.avgCadence), "步/分"]);
+      if (w.riseHeight > 0) ms.push(["累计爬升", fmt(w.riseHeight), "米"]);
+    } else if (meta.kind === "riding") {
+      if (w.distance > 0) ms.push(["骑行距离", (w.distance / 1000).toFixed(2), "公里"]);
+      if (w.avgSpeed) ms.push(["平均速度", w.avgSpeed.toFixed(1), "km/h"]);
+      if (w.calories > 0) ms.push(["活动消耗", fmt(w.calories), "千卡"]);
+      if (w.avgHr) ms.push(["平均心率", `${w.avgHr}${w.maxHr ? "/" + w.maxHr : ""}`, "bpm"]);
+      if (w.riseHeight > 0) ms.push(["累计爬升", fmt(w.riseHeight), "米"]);
+    } else if (meta.kind === "skip") {
+      if (w.skipCount) ms.push(["跳绳总数", fmt(w.skipCount), "次"]);
+      if (w.avgSkipFreq) ms.push(["平均频次", fmt(w.avgSkipFreq), "次/分"]);
+      if (w.bestSkipFreq) ms.push(["最高频次", fmt(w.bestSkipFreq), "次/分"]);
+      if (w.calories > 0) ms.push(["活动消耗", fmt(w.calories), "千卡"]);
+      if (w.avgHr) ms.push(["平均心率", `${w.avgHr}${w.maxHr ? "/" + w.maxHr : ""}`, "bpm"]);
+      if (w.stumbleTimes != null) ms.push(["绊绳次数", fmt(w.stumbleTimes), "次"]);
+    } else {
+      if (w.calories > 0) ms.push(["活动消耗", fmt(w.calories), "千卡"]);
+      if (w.avgHr) ms.push(["平均心率", `${w.avgHr}${w.maxHr ? "/" + w.maxHr : ""}`, "bpm"]);
+      if (w.trainEffect) ms.push(["训练效果", w.trainEffect.toFixed(1), ""]);
+    }
+    if (w.trainLoad && ms.length < 6) ms.push(["训练负荷", fmt(w.trainLoad), ""]);
+    if (w.recoverTime && ms.length < 6) ms.push(["恢复时间", fmt(w.recoverTime), "小时"]);
+    return ms.slice(0, 6);
+  }
+
+  function renderWorkouts(health) {
+    const grid = $("workoutMonthGrid");
+    if (!grid) return;
+    const list = Array.isArray(health?.workouts) ? health.workouts : [];
+    const key = JSON.stringify([list.length, list[0]?.id, expandedWorkoutMonth]);
+    if (key === lastWorkoutsKey) return;
+    lastWorkoutsKey = key;
+
+    if (!list.length) {
+      $("workoutsSub").textContent = "按月份浏览运动与训练详情";
+      grid.innerHTML = `<div class="m-empty">暂无云端运动记录<br>点击右上角「立即同步」拉取近 12 个月运动与训练数据</div>`;
+      return;
+    }
+
+    const byMonth = new Map();
+    for (const w of list) {
+      const ym = w.month || (w.date ? w.date.slice(0, 7) : "");
+      if (!ym) continue;
+      if (!byMonth.has(ym)) byMonth.set(ym, []);
+      byMonth.get(ym).push(w);
+    }
+    const months = Array.from(byMonth.keys()).sort((a, b) => b.localeCompare(a));
+    if (expandedWorkoutMonth && !byMonth.has(expandedWorkoutMonth)) {
+      expandedWorkoutMonth = null;
+    }
+    $("workoutsSub").textContent = `共 ${months.length} 个有运动月份 · ${list.length} 次记录`;
+
+    const renderTile = (ym, items, isExpanded) => {
+      const [yy, mm] = ym.split("-");
+      const mNum = Number(mm);
+      const totDur = items.reduce((a, w) => a + Number(w.duration || 0), 0);
+      const totCal = items.reduce((a, w) => a + Number(w.calories || 0), 0);
+      const colors = Array.from(new Set(items.map((w) => sportMeta(w).color))).slice(0, 5);
+      if (isExpanded) {
+        return `
+          <button class="m-tile expanded" data-ym="${ym}" type="button">
+            <div class="m-exp-left">
+              <span class="m-year">${yy}年</span>
+              <span class="m-month">${mNum}月</span>
+            </div>
+            <div class="m-exp-mid">${items.length}次 · ${fmtSecDur(totDur)} · ${fmt(totCal)}千卡</div>
+            <span class="m-exp-close">收起 ⌃</span>
+          </button>`;
+      }
+      return `
+        <button class="m-tile" data-ym="${ym}" type="button">
+          <div class="m-tile-top">
+            <div>
+              <div class="m-year">${yy}年</div>
+              <div class="m-month">${mNum}月</div>
+            </div>
+            <span class="m-count">${items.length} 次</span>
+          </div>
+          <div class="m-stats">
+            <div class="m-stats-row"><span>总时长</span><b>${fmtSecDur(totDur)}</b></div>
+            <div class="m-stats-row"><span>总消耗</span><b>${fmt(totCal)} 千卡</b></div>
+            <div class="m-dots">${colors.map((c) => `<i style="background:${c}"></i>`).join("")}</div>
+          </div>
+        </button>`;
+    };
+
+    const renderDaysPanel = (items) => {
+      const byDay = new Map();
+      for (const w of items) {
+        if (!w.date) continue;
+        if (!byDay.has(w.date)) byDay.set(w.date, []);
+        byDay.get(w.date).push(w);
+      }
+      const days = Array.from(byDay.keys()).sort((a, b) => b.localeCompare(a));
+      const zCols = [
+        ["warmUp", "热身", "#60a5fa"],
+        ["fatBurn", "燃脂", "#10b981"],
+        ["aerobic", "有氧", "#f59e0b"],
+        ["anaerobic", "无氧", "#f97316"],
+        ["extreme", "极限", "#ef4444"],
+      ];
+      return `<div class="m-days-panel">${days.map((dStr) => {
+        const dItems = byDay.get(dStr);
+        const dtObj = new Date(dStr + "T00:00:00");
+        const wd = WEEKDAYS_CN[dtObj.getDay()] || "";
+        const [, mm, dd] = dStr.split("-");
+        const dayCal = dItems.reduce((a, w) => a + Number(w.calories || 0), 0);
+        const cardsHtml = dItems.map((w) => {
+          const meta = sportMeta(w);
+          const metrics = buildWorkoutMetrics(w, meta);
+          let zoneHtml = "";
+          if (w.hrZones) {
+            const zSum = zCols.reduce((a, [k]) => a + Number(w.hrZones[k] || 0), 0);
+            if (zSum > 0) {
+              const segs = zCols.filter(([k]) => Number(w.hrZones[k] || 0) > 0);
+              zoneHtml = `
+                <div class="wo-zones">
+                  <div class="wo-z-bar">${segs.map(([k, , col]) => `<span style="width:${(w.hrZones[k] / zSum * 100).toFixed(1)}%;background:${col}"></span>`).join("")}</div>
+                  <div class="wo-z-leg">${segs.map(([k, lab, col]) => `<span><i style="background:${col}"></i>${lab} ${Math.max(1, Math.round(w.hrZones[k] / 60))}分</span>`).join("")}</div>
+                </div>`;
+            }
+          }
+          return `
+            <article class="wo-card">
+              <div class="wo-head">
+                <span class="wo-ico" style="background:${meta.color}">${sportIconSvg(meta.kind)}</span>
+                <div class="wo-title">
+                  <b>${meta.name}</b>
+                  <span>${w.startStr || "--:--"} – ${w.endStr || "--:--"}</span>
+                </div>
+                <span class="wo-dur">${fmtSecDur(w.duration)}</span>
+              </div>
+              <div class="wo-metrics">
+                ${metrics.map(([lab, val, unit]) => `<div class="wo-m"><small>${lab}</small><b>${val}${unit ? `<em>${unit}</em>` : ""}</b></div>`).join("")}
+              </div>
+              ${zoneHtml}
+            </article>`;
+        }).join("");
+        return `
+          <div class="wo-day">
+            <div class="wo-day-head">
+              <span>${Number(mm)}月${Number(dd)}日 · ${wd}</span>
+              <small>${dItems.length} 项 · ${fmt(dayCal)} 千卡</small>
+            </div>
+            ${cardsHtml}
+          </div>`;
+      }).join("")}</div>`;
+    };
+
+    let html = "";
+    if (expandedWorkoutMonth) {
+      html += renderTile(expandedWorkoutMonth, byMonth.get(expandedWorkoutMonth), true);
+      html += renderDaysPanel(byMonth.get(expandedWorkoutMonth));
+      const others = months.filter((m) => m !== expandedWorkoutMonth);
+      if (others.length) {
+        html += `<div class="m-other-sep">其他月份</div>`;
+        html += others.map((ym) => renderTile(ym, byMonth.get(ym), false)).join("");
+      }
+    } else {
+      html = months.map((ym) => renderTile(ym, byMonth.get(ym), false)).join("");
+    }
+    grid.innerHTML = html;
+    grid.querySelectorAll(".m-tile").forEach((el) => {
+      el.addEventListener("click", () => {
+        const ym = el.dataset.ym;
+        expandedWorkoutMonth = expandedWorkoutMonth === ym ? null : ym;
+        lastWorkoutsKey = "";
+        renderWorkouts(state.health || {});
+        if (expandedWorkoutMonth) window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+  }
+
   // ────────────────────────── render
   function render(s) {
     state = s;
@@ -810,6 +1050,12 @@
     $("stHeadTitle").textContent = connected ? `手环已连接${battSuffix}` : (isCloud ? "云端同步模式" : "手环未连接");
     $("stHeadSub").textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : (s.reconnecting ? "正在后台尝试自动重连…" : isCloud ? "每 3 分钟从小米云端同步今日数据" : "当前显示的是缓存数据");
     if (busy && statusMenuOpen) setStatusMenu(false);
+    // 同步类耗时操作期间保持底部 toast 常驻，直到同步彻底完成再提示完成并自动消失
+    if (busy && /同步/.test(s.busyLabel || "")) {
+      toast(s.busyLabel, 0);
+    } else if (!busy && stickySyncToast) {
+      toast("同步完成 ✓", 2200);
+    }
 
     // home numbers：支持「暖金（默认）」与「色环（三圈青→蓝→紫→红）」两套活动卡片主题
     const steps = Number(rt.steps || 0);
@@ -956,6 +1202,7 @@
     renderSpo2(s.health?.today || null, latestSlp);
     renderSleep(latestSlp);
     renderTrends(s.health || {}, goal);
+    renderWorkouts(s.health || {});
 
     // buttons
     const c2 = $("btnConnect2");
@@ -1143,6 +1390,36 @@
     $("btnFindBand")?.addEventListener("click", () => post("/api/find-band", "已发送查找手环指令（手环将震动）", { start: true }));
     for (const id of ["btnHealthHome", "btnHealth2", "btnSleepRefresh", "btnTrendsSync"]) {
       $(id)?.addEventListener("click", syncHealth);
+    }
+    const woBtn = $("woSyncBtn"), woWrap = $("woSyncWrap"), woMenu = $("woSyncMenu");
+    if (woBtn && woWrap && woMenu) {
+      const setWoOpen = (open) => {
+        woMenu.hidden = !open;
+        woWrap.classList.toggle("open", open);
+        woBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      };
+      woBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); setWoOpen(false); return; }
+        setWoOpen(woMenu.hidden);
+      });
+      woMenu.addEventListener("click", (e) => e.stopPropagation());
+      woMenu.querySelectorAll(".wo-sync-opt").forEach((opt) => {
+        opt.addEventListener("click", () => {
+          const scope = opt.dataset.woScope || "month";
+          setWoOpen(false);
+          if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+          const hints = {
+            month: "正在同步本月运动记录…",
+            year: "正在同步今年运动记录…",
+            past: "正在慢速节流同步往年运动记录（2020–去年），请稍候约 15 秒…",
+          };
+          toast(hints[scope] || "正在同步运动记录…", 0);
+          post("/api/sync-workouts", null, { scope });
+        });
+      });
+      document.addEventListener("click", (e) => { if (!woMenu.hidden && !woWrap.contains(e.target)) setWoOpen(false); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !woMenu.hidden) setWoOpen(false); });
     }
     $("trendsCloudBanner")?.addEventListener("click", () => {
       switchTab("device");
@@ -1373,7 +1650,7 @@
   function bindWindowControls() {
     const startDrag = (e) => {
       if (e.button !== 0 || !state.tauriDesktop) return;
-      if (e.target.closest("button, a, input, select, textarea, [role='button'], .status-wrap, .greet-wrap")) return;
+      if (e.target.closest("button, a, input, select, textarea, [role='button'], .status-wrap, .greet-wrap, .wo-sync-wrap")) return;
       e.preventDefault();
       fetch("/api/window/drag", { method: "POST" }).catch(() => {});
     };

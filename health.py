@@ -798,8 +798,202 @@ async def _sync_own_cloud_health(client, days: int, sleep_days: int, log_fn=log.
     except Exception as e:
         log.warning("云端体重读取失败：%s", type(e).__name__)
 
+    # 9) 训练负荷 & 活力值（近 30 天）
+    try:
+        for it in await _fetch_own_fitness_pages(client, "training_load", start_ts, end_ts, max_pages=3):
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("date_time") or it.get("time") or 0)
+            d_str = _date(t_sec)
+            if d_str:
+                row = daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})
+                if v.get("current_day_train_load") is not None:
+                    row["trainingLoadDay"] = int(v["current_day_train_load"])
+                if v.get("wtl_sum") is not None:
+                    row["trainingLoadWeek"] = int(v["wtl_sum"])
+    except Exception as e:
+        log.warning("云端训练负荷读取失败：%s", type(e).__name__)
+
+    try:
+        for it in await _fetch_own_fitness_pages(client, "vitality", start_ts, end_ts, max_pages=3):
+            try:
+                v = json.loads(it.get("value") or "{}")
+            except Exception:
+                continue
+            t_sec = int(v.get("date_time") or it.get("time") or 0)
+            d_str = _date(t_sec)
+            if d_str and v.get("latest_accumulated_vitality") is not None:
+                daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})["vitalityCurrent"] = int(v["latest_accumulated_vitality"])
+    except Exception as e:
+        log.warning("云端活力值读取失败：%s", type(e).__name__)
+
+    # 10) 单次运动 / 训练记录（常规自动同步仅拉近 30 天 = 1 次请求，增量合并绝不覆盖往年缓存）
+    workouts: list[dict] = []
+    try:
+        workouts = await _fetch_own_sport_records(client, start_ts=start_ts, end_ts=end_ts, delay_sec=0.0)
+    except Exception as e:
+        log.warning("云端运动记录读取失败：%s", type(e).__name__)
+
     hourly_cloud = _aggregate_hourly(h24_samples) if h24_samples else {}
-    return sleep_entries, daily_cloud, hourly_cloud, weight_list, today_hr_series
+    return sleep_entries, daily_cloud, hourly_cloud, weight_list, today_hr_series, workouts
+
+
+def _merge_workouts(existing: list[dict], incoming: list[dict]) -> list[dict]:
+    """按 id（startTime_key）增量合并运动记录，按时间倒序排列，绝不丢失已缓存的往年数据。"""
+    by_id: dict[str, dict] = {}
+    for w in existing or []:
+        if isinstance(w, dict) and w.get("id"):
+            by_id[str(w["id"])] = w
+    for w in incoming or []:
+        if isinstance(w, dict) and w.get("id"):
+            by_id[str(w["id"])] = w
+    merged = list(by_id.values())
+    merged.sort(key=lambda x: int(x.get("startTime") or 0), reverse=True)
+    return merged
+
+
+async def _fetch_own_sport_records(
+    client,
+    start_ts: int,
+    end_ts: int,
+    delay_sec: float = 0.0,
+    log_fn=None,
+) -> list[dict]:
+    """按 90 天分段串行拉取 /app/v1/data/get_sport_records_by_time（limit=50，支持节流防风控）。"""
+    import asyncio as _asyncio
+    seen: set[tuple[int, str]] = set()
+    out: list[dict] = []
+    chunk_span = 90 * 86400
+    cur_end = int(end_ts)
+    req_idx = 0
+    while cur_end > start_ts:
+        cur_start = max(int(start_ts), cur_end - chunk_span)
+        next_key = ""
+        for _ in range(8):
+            if req_idx > 0 and delay_sec > 0:
+                await _asyncio.sleep(delay_sec)
+            req_idx += 1
+            params: dict = {"start_time": cur_start, "end_time": cur_end, "limit": 50}
+            if next_key:
+                params["next_key"] = next_key
+            try:
+                res = await client._request("POST", "/app/v1/data/get_sport_records_by_time", params=params)
+            except Exception as e:
+                if log_fn:
+                    log_fn(f"运动记录分段拉取提前中止（已保留 {len(out)} 条）：{type(e).__name__}", "warn")
+                out.sort(key=lambda x: x["startTime"], reverse=True)
+                return out
+            data = res.get("result") or res.get("data") or {}
+            recs = data.get("sport_records") or []
+            for rec in recs:
+                try:
+                    v = json.loads(rec.get("value") or "{}")
+                except Exception:
+                    v = {}
+                st = int(v.get("start_time") or rec.get("time") or 0)
+                if st <= 0 or st < start_ts or st > end_ts:
+                    continue
+                key = str(rec.get("key") or v.get("sport_type") or "sport")
+                cat = str(rec.get("category") or key)
+                uid_k = (st, key)
+                if uid_k in seen:
+                    continue
+                seen.add(uid_k)
+                dur = int(v.get("duration") or 0)
+                et = int(v.get("end_time") or (st + dur))
+                d_str = _date(st)
+                if not d_str:
+                    continue
+                zones = {
+                    "warmUp": int(v.get("hrm_warm_up_duration") or 0),
+                    "fatBurn": int(v.get("hrm_fat_burning_duration") or 0),
+                    "aerobic": int(v.get("hrm_aerobic_duration") or 0),
+                    "anaerobic": int(v.get("hrm_anaerobic_duration") or 0),
+                    "extreme": int(v.get("hrm_extreme_duration") or 0),
+                }
+                item: dict = {
+                    "id": f"{st}_{key}",
+                    "key": key,
+                    "category": cat,
+                    "startTime": st,
+                    "endTime": et,
+                    "date": d_str,
+                    "month": d_str[:7],
+                    "startStr": _time_str(st),
+                    "endStr": _time_str(et),
+                    "duration": dur,
+                    "calories": int(v.get("calories") or 0),
+                    "totalCalories": int(v.get("total_cal") or v.get("calories") or 0),
+                    "distance": int(v.get("distance") or 0),
+                    "steps": int(v.get("steps") or 0),
+                    "avgHr": int(v.get("avg_hrm") or 0) or None,
+                    "maxHr": int(v.get("max_hrm") or 0) or None,
+                    "minHr": int(v.get("min_hrm") or 0) or None,
+                    "avgPace": int(v.get("avg_pace") or 0) or None,
+                    "avgSpeed": round(float(v["avg_speed"]), 2) if v.get("avg_speed") else None,
+                    "avgCadence": int(v.get("avg_cadence") or 0) or None,
+                    "avgStride": int(v.get("avg_stride") or 0) or None,
+                    "riseHeight": int(v.get("rise_height") or 0) or None,
+                    "skipCount": int(v.get("skip_count") or 0) or None,
+                    "avgSkipFreq": int(v.get("avg_skip_freq") or 0) or None,
+                    "bestSkipFreq": int(v.get("best_skip_freq") or 0) or None,
+                    "stumbleTimes": int(v.get("stumble_times") or 0) if v.get("stumble_times") is not None else None,
+                    "trainLoad": int(v.get("train_load") or 0) or None,
+                    "trainLoadLevel": int(v.get("train_load_level") or 0) or None,
+                    "trainEffect": round(float(v["train_effect"]), 1) if v.get("train_effect") else None,
+                    "recoverTime": int(v.get("recover_time") or 0) or None,
+                    "vitality": int(v.get("vitality") or 0) or None,
+                }
+                if any(zones.values()):
+                    item["hrZones"] = zones
+                out.append(item)
+            if not data.get("has_more") or not data.get("next_key"):
+                break
+            next_key = str(data.get("next_key") or "")
+        cur_end = cur_start
+    out.sort(key=lambda x: x["startTime"], reverse=True)
+    return out
+
+
+async def sync_cloud_workouts(scope: str = "month", log_fn=log.info) -> dict:
+    """按范围增量同步云端运动记录：
+    - month: 仅同步本月（1 次请求，极速无风控）
+    - year:  同步当年度 1 月至今（按 90 天分段，间隔 0.35s）
+    - past:  同步 2020-01-01 至去年底（按 90 天分段，间隔 0.6s 温和防风控）
+    """
+    root = STATE.parent.parent
+    src = root / "mi-fitness" / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    from mi_fitness import MiHealthClient
+
+    token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
+    client = MiHealthClient.from_token(token_path)
+
+    now_local = dt.datetime.now(CN)
+    now_ts = int(now_local.timestamp()) + 3600
+    year_start = int(dt.datetime(now_local.year, 1, 1, tzinfo=CN).timestamp())
+    month_start = int(dt.datetime(now_local.year, now_local.month, 1, tzinfo=CN).timestamp())
+    past_start = int(dt.datetime(2020, 1, 1, tzinfo=CN).timestamp())
+
+    if scope == "year":
+        s_ts, e_ts, delay, label = year_start, now_ts, 0.35, f"{now_local.year}年全年"
+    elif scope == "past":
+        s_ts, e_ts, delay, label = past_start, year_start - 1, 0.60, f"往年（2020–{now_local.year - 1}年）"
+    else:
+        scope = "month"
+        s_ts, e_ts, delay, label = month_start, now_ts, 0.0, f"{now_local.year}年{now_local.month}月"
+
+    incoming = await _fetch_own_sport_records(client, start_ts=s_ts, end_ts=e_ts, delay_sec=delay, log_fn=log_fn)
+    h = load_health()
+    merged = _merge_workouts(h.get("workouts") or [], incoming)
+    h["workouts"] = merged
+    h["updatedAt"] = int(time.time())
+    save_health(h)
+    log_fn(f"运动记录同步完成（{label}）：本次拉取 {len(incoming)} 条，本地累计 {len(merged)} 条")
+    return {"scope": scope, "label": label, "fetched": len(incoming), "total": len(merged)}
 
 
 async def sync_cloud_today() -> dict:
@@ -964,8 +1158,8 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
         return result
 
     # 优先：直接读取当前登录账号本人的数据
-    own_sleep, own_daily, own_hourly, own_weight, own_hr_series = await _sync_own_cloud_health(client, days=days, sleep_days=sleep_days, log_fn=log_fn)
-    if own_sleep or own_daily:
+    own_sleep, own_daily, own_hourly, own_weight, own_hr_series, own_workouts = await _sync_own_cloud_health(client, days=days, sleep_days=sleep_days, log_fn=log_fn)
+    if own_sleep or own_daily or own_workouts:
         h = load_health()
         # 清理旧云端睡眠与纯云端每日记录（避免切换账号后残留其他亲友的历史数据）
         h["sleep"] = [e for e in h.get("sleep", []) if e.get("origin") != "cloud"]
@@ -974,14 +1168,16 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
             h["weight"] = own_weight
         if own_hr_series:
             h["cloudHrSeries"] = own_hr_series
+        if own_workouts:
+            h["workouts"] = _merge_workouts(h.get("workouts") or [], own_workouts)
         h = _merge(h, own_sleep, own_daily, own_hourly, [])
         save_health(h)
         result["sleep"] = len(own_sleep)
         result["daily"] = len(own_daily)
         result["weight"] = len(own_weight)
+        result["workouts"] = len(own_workouts)
         log_fn(
-            f"云端本人数据同步完成：每日健康 {len(own_daily)} 天（步数/卡路里/血氧/心率/运动强度），"
-            f"睡眠 {len(own_sleep)} 晚，体重 {len(own_weight)} 条"
+            f"云端本人数据同步完成：每日健康 {len(own_daily)} 天，睡眠 {len(own_sleep)} 晚，运动记录 {len(own_workouts)} 条"
         )
         return result
 
@@ -1275,6 +1471,7 @@ def summary_for_ui() -> dict:
         "hourly": hourly_map,
         "hourly24": hourly24,
         "weight": h.get("weight", []),
+        "workouts": h.get("workouts", []),
         "cloudHrSeries": h.get("cloudHrSeries", []),
         "dates": dates[:35],
         "updatedAt": h.get("updatedAt"),

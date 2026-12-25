@@ -205,10 +205,15 @@
     <!-- ═════════════ TRENDS ═════════════ -->
     <section class="view" id="view-trends" data-view="trends">
       <div class="hello">
-        <h1>健康趋势</h1>
         <div class="hello-meta">
-          <p id="trendsSub">基于手环活动文件与云端摘要</p>
-          <button class="link-btn" id="btnTrendsSync" type="button">立即同步 ↻</button>
+          <div>
+            <h1>健康趋势</h1>
+            <p id="trendsSub">基于手环活动文件与云端摘要</p>
+          </div>
+          <button class="status-pill wo-sync-btn" id="btnTrendsSync" type="button" title="同步手环与近 30 天云端健康数据">
+            <span>立即同步</span>
+            <svg viewBox="0 0 16 16" fill="none" style="width:12px;height:12px;opacity:.7" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.8v3.4h-3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
         </div>
       </div>
 
@@ -352,6 +357,36 @@
           <a class="btn soft small-btn" href="/api/export/health.json" download="miband-health.json">导出 JSON</a>
         </div>
       </article>
+    </section>
+
+    <!-- ═════════════ WORKOUTS ═════════════ -->
+    <section class="view" id="view-workouts" data-view="workouts">
+      <div class="hello">
+        <div class="hello-meta">
+          <div>
+            <h1>运动记录</h1>
+            <p id="workoutsSub">按月份浏览运动与训练详情</p>
+          </div>
+          <div class="wo-sync-wrap" id="woSyncWrap">
+            <button class="status-pill wo-sync-btn" id="woSyncBtn" type="button" aria-haspopup="true" aria-expanded="false">
+              <span>同步</span>
+              <svg class="status-caret" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1.5 2 6 6.5 10.5 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="wo-sync-menu" id="woSyncMenu" hidden>
+              <button class="wo-sync-opt" data-wo-scope="month" type="button">
+                <b>同步本月</b><small>仅 1 次请求 · 极速刷新当月</small>
+              </button>
+              <button class="wo-sync-opt" data-wo-scope="year" type="button">
+                <b>同步今年</b><small>拉取今年 1 月至今全部记录</small>
+              </button>
+              <button class="wo-sync-opt" data-wo-scope="past" type="button">
+                <b>同步往年（2020–去年）</b><small>慢速节流防风控 · 拉完永久缓存</small>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="month-grid" id="workoutMonthGrid"></div>
     </section>
 
     <!-- ═════════════ DEVICE ═════════════ -->
@@ -546,6 +581,9 @@
     </button>
     <button class="tab" data-tab="trends" type="button" title="趋势" aria-label="趋势">
       <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><path d="M4 18.5h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M6.5 15V10.5M12 15V6.5M17.5 15V9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg></span>
+    </button>
+    <button class="tab" data-tab="workouts" type="button" title="运动记录" aria-label="运动记录">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><circle cx="15" cy="5" r="2" stroke="currentColor" stroke-width="1.8"/><path d="M12.2 9 9.5 11.4l3 2.3-1.4 5.3M12.2 9l3.3 1.4 2.5-1.1M9.5 11.4 6 12.6M10.8 14.8 7 18.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
     </button>
     <button class="tab" data-tab="device" type="button" title="设备" aria-label="设备">
       <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><rect x="7" y="5.2" width="10" height="13.6" rx="4" stroke="currentColor" stroke-width="1.9"/><path d="M9.6 5V2.8h4.8V5M9.6 19v2.2h4.8V19" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
