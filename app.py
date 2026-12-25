@@ -58,9 +58,12 @@ DEFAULT_SETTINGS = {
     "autoSyncTime": True,
     "autoReconnect": False,
     "hrAlertMax": 0,
+    "lowBatteryAlert": 20,
+    "autoStart": False,
     "transport": "spp",  # spp | ble | auto
     "overlayEnabled": False,
     "overlayAlwaysOnTop": True,
+    "overlayClickThrough": False,
     "overlayTheme": "dark",  # moon | dark
 }
 
@@ -111,13 +114,44 @@ def _read_settings() -> dict:
         out["hrAlertMax"] = 0
     out["autoSyncTime"] = bool(out["autoSyncTime"])
     out["autoReconnect"] = bool(out["autoReconnect"])
+    try:
+        out["lowBatteryAlert"] = max(0, min(50, int(out.get("lowBatteryAlert", 20))))
+    except Exception:
+        out["lowBatteryAlert"] = 20
+    out["autoStart"] = bool(out.get("autoStart", False))
     if out.get("transport") not in ("spp", "ble", "auto"):
         out["transport"] = "spp"
     out["overlayEnabled"] = bool(out.get("overlayEnabled", False))
     out["overlayAlwaysOnTop"] = bool(out.get("overlayAlwaysOnTop", True))
+    out["overlayClickThrough"] = bool(out.get("overlayClickThrough", False))
     if out.get("overlayTheme") not in ("moon", "dark"):
         out["overlayTheme"] = "dark"
     return out
+
+
+def _apply_windows_autostart(enable: bool) -> bool:
+    """写入或移除 Windows 当前用户开机自启项（HKCU\\...\\Run\\MiBandPC，无需管理员权限）。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enable:
+                exe = os.environ.get("MIBAND_EXE_PATH", "").strip()
+                if exe and pathlib.Path(exe).exists():
+                    val = f'"{exe}" --minimized'
+                else:
+                    val = f'"{sys.executable}" "{pathlib.Path(__file__).resolve()}" --no-browser'
+                winreg.SetValueEx(key, "MiBandPC", 0, winreg.REG_SZ, val)
+            else:
+                try:
+                    winreg.DeleteValue(key, "MiBandPC")
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception:
+        return False
 
 
 def _write_settings(settings: dict):
@@ -377,6 +411,11 @@ class Service:
                 del self.state["log"][:-300]
         self._broadcast()
 
+    def clear_log(self):
+        with self.lock:
+            self.state["log"] = []
+        self._broadcast()
+
     # ------------------------------------------------------------ SSE pub/sub
     def _broadcast(self):
         """把最新状态序列化一次后推给所有 SSE 订阅者（队列满时丢弃旧快照，不阻塞业务线程）。"""
@@ -441,12 +480,20 @@ class Service:
             cur["autoReconnect"] = bool(data["autoReconnect"])
         if "hrAlertMax" in data:
             cur["hrAlertMax"] = max(0, min(220, int(data["hrAlertMax"])))
+        if "lowBatteryAlert" in data:
+            cur["lowBatteryAlert"] = max(0, min(50, int(data["lowBatteryAlert"])))
+        if "autoStart" in data:
+            want_as = bool(data["autoStart"])
+            if _apply_windows_autostart(want_as):
+                cur["autoStart"] = want_as
         if "transport" in data and data["transport"] in ("spp", "ble", "auto"):
             cur["transport"] = data["transport"]
         if "overlayEnabled" in data:
             cur["overlayEnabled"] = bool(data["overlayEnabled"])
         if "overlayAlwaysOnTop" in data:
             cur["overlayAlwaysOnTop"] = bool(data["overlayAlwaysOnTop"])
+        if "overlayClickThrough" in data:
+            cur["overlayClickThrough"] = bool(data["overlayClickThrough"])
         if "overlayTheme" in data and data["overlayTheme"] in ("moon", "dark"):
             cur["overlayTheme"] = data["overlayTheme"]
         _write_settings(cur)
@@ -455,7 +502,7 @@ class Service:
             f"已保存设置：步数目标 {cur['stepGoal']}，通道={cur['transport'].upper()}，"
             f"自动对时={'开' if cur['autoSyncTime'] else '关'}，"
             f"断线自动重连={'开' if cur['autoReconnect'] else '关'}，"
-            f"高心率提醒={cur['hrAlertMax'] or '关'}",
+            f"开机自启={'开' if cur['autoStart'] else '关'}",
             "ok",
         )
         return cur
@@ -485,6 +532,8 @@ class Service:
             cur["overlayEnabled"] = bool(data["enabled"])
         if "alwaysOnTop" in data:
             cur["overlayAlwaysOnTop"] = bool(data["alwaysOnTop"])
+        if "clickThrough" in data:
+            cur["overlayClickThrough"] = bool(data["clickThrough"])
         if "theme" in data and data["theme"] in ("moon", "dark"):
             cur["overlayTheme"] = data["theme"]
         _write_settings(cur)
@@ -492,6 +541,7 @@ class Service:
         native_ok = self._notify_tauri("/overlay", {
             "enabled": cur["overlayEnabled"],
             "alwaysOnTop": cur["overlayAlwaysOnTop"],
+            "clickThrough": cur["overlayClickThrough"],
             "theme": cur["overlayTheme"],
         })
         return {"settings": cur, "native": native_ok}
@@ -1430,6 +1480,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/overlay/drag":
                 ok = self.svc.start_overlay_drag()
                 return self._json({"ok": ok})
+            elif path == "/api/log/clear":
+                self.svc.clear_log()
+                return self._json({"ok": True})
             elif path == "/api/config":
                 res = self.svc.update_config(body)
                 return self._json({"ok": True, "config": res})

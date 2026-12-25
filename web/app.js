@@ -10,7 +10,7 @@
     device: { name: "Xiaomi Smart Band", model: "—", firmware: "—", serial: "—", address: "", battery: 0, batteryState: 0 },
     realtime: { steps: 0, calories: 0, standingHours: 0, heartRate: null, hrTime: "" },
     hrHistory: [],
-    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0, transport: "spp", overlayEnabled: false, overlayAlwaysOnTop: true, overlayTheme: "dark" },
+    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0, lowBatteryAlert: 20, autoStart: false, transport: "spp", overlayEnabled: false, overlayAlwaysOnTop: true, overlayClickThrough: false, overlayTheme: "dark" },
     config: { address: "", hasKey: false, keyPreview: "", hasPhoneId: false },
     health: { sleep: null, sleepHistory: [], daily: {}, today: null, hourly: {} },
     log: [{ t: "预览模式：未连接本地服务", level: "warn" }],
@@ -26,6 +26,7 @@
   let lastHrSeen = null;
   let lastHrChangeAt = null;
   let lastHrAlertAt = 0;
+  let lastLowBattAlertAt = 0;
   let settingsHydrated = false;
   let configHydrated = false;
   let lastQrVerShown = 0;
@@ -173,15 +174,26 @@
 
   function renderSpo2(today, slp) {
     const spo2 = today?.spo2Avg ?? slp?.avg_spo2 ?? null;
+    const latest = today?.spo2Latest ?? null;
     $("vSpo2").textContent = spo2 != null ? String(spo2) : "--";
+    const curPill = $("spo2CurPill");
+    if (curPill) {
+      if (latest != null) {
+        $("vSpo2Cur").textContent = String(latest);
+        curPill.hidden = false;
+      } else {
+        curPill.hidden = true;
+      }
+    }
     const pin = $("spo2Pin"), tag = $("spo2Tag");
-    if (spo2 != null) {
+    const displayVal = latest ?? spo2;
+    if (displayVal != null) {
       // 85% -> 0%, 90% -> 33.3%, 95% -> 66.7%, 100% -> 100%
-      const pct = Math.max(2, Math.min(98, ((spo2 - 85) / 15) * 100));
+      const pct = Math.max(2, Math.min(98, ((displayVal - 85) / 15) * 100));
       if (pin) { pin.style.left = `${pct.toFixed(1)}%`; pin.hidden = false; }
       if (tag) {
-        if (spo2 >= 95) { tag.textContent = "正常"; tag.dataset.level = "ok"; }
-        else if (spo2 >= 90) { tag.textContent = "留意"; tag.dataset.level = "warn"; }
+        if (displayVal >= 95) { tag.textContent = "正常"; tag.dataset.level = "ok"; }
+        else if (displayVal >= 90) { tag.textContent = "留意"; tag.dataset.level = "warn"; }
         else { tag.textContent = "偏低"; tag.dataset.level = "low"; }
       }
     } else {
@@ -196,12 +208,12 @@
     } else {
       $("vSpo2Range").textContent = "待同步";
     }
-    if (today?.spo2Latest != null) {
-      $("vSpo2Latest").textContent = `最近 ${today.spo2Latest}%${today.spo2LatestTime ? " (" + today.spo2LatestTime + ")" : ""}`;
+    if (latest != null) {
+      $("vSpo2Latest").textContent = `最近测量 ${latest}%${today.spo2LatestTime ? " (" + today.spo2LatestTime + ")" : ""}`;
     } else {
       $("vSpo2Latest").textContent = "";
     }
-    $("spo2Sub").textContent = today?.origin === "cloud" ? "云端均值" : (today?.spo2Avg != null ? "今日均值" : "待同步");
+    $("spo2Sub").textContent = today?.origin === "cloud" ? "今日均值" : (today?.spo2Avg != null ? "今日均值" : "待同步");
   }
 
   function renderSleep(slp) {
@@ -214,7 +226,9 @@
       $("sleepTag").textContent = "待同步";
       return;
     }
-    $("sleepSub").textContent = `${slp.dateStr ? slp.dateStr.slice(5) : ""}${slp.quality != null && slp.quality > 0 ? " · " + slp.quality + "分" : ""}`;
+    const datePart = slp.dateStr ? slp.dateStr.slice(5) : "";
+    const scorePart = slp.quality != null && slp.quality > 0 ? ` ${slp.quality}分` : "";
+    $("sleepSub").textContent = `${datePart}${scorePart}` || "夜间记录";
     $("sleepTag").textContent = slp.origin === "cloud" ? "云端" : "手环";
     $("sleepTotal").textContent = fmtMinutesShort(slp.total);
     $("sleepTimes").textContent = `${slp.startStr || "--:--"}–${slp.endStr || "--:--"}`;
@@ -283,11 +297,11 @@
     let svg = "";
     // 基线
     svg += `<line x1="${padL}" y1="${bot}" x2="${W - padR}" y2="${bot}" stroke="#ebe3d9" stroke-width="1"/>`;
-    // 目标虚线
+    // 目标虚线（标签放左侧，避免与最右端数据点数字重叠）
     if (opts.goal && opts.goal > 0) {
       const gy = bot - (opts.goal / maxScale) * (bot - top);
       svg += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="${opts.color}" stroke-dasharray="3 4" stroke-opacity=".42"/>`;
-      svg += `<text x="${W - padR}" y="${(gy - 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#9a8d7f">目标 ${fmt(opts.goal)}</text>`;
+      svg += `<text x="${padL}" y="${(gy - 4).toFixed(1)}" text-anchor="start" font-size="9" fill="#9a8d7f">目标 ${fmt(opts.goal)}</text>`;
     }
     svg += `<path d="${areaD}" fill="${opts.fill}"/>`;
     svg += `<path d="${pathD}" fill="none" stroke="${opts.color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -568,7 +582,8 @@
         const isMax = i === maxIdx;
         svg += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${compact ? (isMax ? 3.5 : 2) : 3.1}" fill="${isMax ? '#ff554b' : '#fff'}" stroke="#ff554b" stroke-width="1.7"><title>${c.date}: 静息 ${c.rhr} bpm${c.min && c.max ? ' · 区间 ' + c.min + '–' + c.max : ''}</title></circle>`;
         if (!compact) {
-          svg += `<text x="${c.x.toFixed(1)}" y="${(c.y - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isMax ? 700 : 500}" fill="${isMax ? '#c2382d' : '#6f655b'}">${c.rhr}</text>`;
+          const labelY = Math.max(11, Math.min(c.y, c.yMax ?? c.y) - 6);
+          svg += `<text x="${c.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isMax ? 700 : 500}" fill="${isMax ? '#c2382d' : '#6f655b'}">${c.rhr}</text>`;
         } else if (isMax) {
           const anchor = c.x < 65 ? "start" : c.x > W - 65 ? "end" : "middle";
           svg += `<text x="${c.x.toFixed(1)}" y="${Math.max(11, c.y - 8).toFixed(1)}" text-anchor="${anchor}" font-size="10" font-weight="700" fill="#c2382d">最高静息 ${c.rhr}</text>`;
@@ -806,19 +821,32 @@
     $("heroBar").style.width = (p * 100).toFixed(1) + "%";
     $("stepsLeft").textContent = steps >= goal ? "今日目标已达成 ✓" : `还差 ${fmt(Math.max(0, goal - steps))} 步`;
     $("caloriesNum").textContent = fmt(rt.calories);
-    // 步行距离：优先用当日真实 distance，若实时步数已超过汇总步数则按步幅平滑推算
+    // 步行距离：校验步幅合理性（0.55–1.0m/步），避免云端旧 distance 与实时新步数错位
     let distM = Number(todayH?.distance || 0);
     const refSteps = Number(todayH?.steps || 0);
     if (steps > 0) {
-      if (distM > 0 && refSteps > 0) {
-        if (steps > refSteps) distM = Math.round(distM * (steps / refSteps));
+      const stride = (distM > 0 && refSteps > 0) ? (distM / refSteps) : 0;
+      if (stride >= 0.55 && stride <= 1.0) {
+        distM = steps > refSteps ? Math.round(steps * stride) : distM;
       } else {
-        distM = Math.round(steps * 0.7);
+        distM = Math.round(steps * 0.68);
       }
     }
     $("distanceNum").textContent = (distM / 1000).toFixed(1);
     const intensityMin = todayH?.intensityMin;
     $("intensityNum").textContent = intensityMin != null ? fmt(intensityMin) : "--";
+    // 低电量系统提醒（30 分钟冷却）
+    const lowBattTh = Number(sets.lowBatteryAlert || 0);
+    if (connected && batt > 0 && lowBattTh > 0 && batt <= lowBattTh) {
+      const nowMs = Date.now();
+      if (nowMs - lastLowBattAlertAt > 1800000) {
+        lastLowBattAlertAt = nowMs;
+        toast(`手环电量偏低：当前 ${batt}%，请及时充电`, 4200);
+        if ("Notification" in window && Notification.permission === "granted") {
+          try { new Notification("小米手环 · 低电量提醒", { body: `当前手环电量仅剩 ${batt}%，请及时充电` }); } catch (_) {}
+        }
+      }
+    }
 
     const hr = rt.heartRate;
     const hasHr = typeof hr === "number" && hr > 10;
@@ -923,6 +951,7 @@
     // 桌面心率浮窗控件同步
     const ovOn = !!sets.overlayEnabled;
     const ovTop = sets.overlayAlwaysOnTop !== false;
+    const ovCt = !!sets.overlayClickThrough;
     const ovTheme = sets.overlayTheme === "moon" ? "moon" : "dark";
     const qBtn = $("btnOverlayQuick");
     if (qBtn) {
@@ -931,6 +960,7 @@
     }
     if ($("setOverlayEnabled")) $("setOverlayEnabled").checked = ovOn;
     if ($("setOverlayTop")) $("setOverlayTop").checked = ovTop;
+    if ($("setOverlayClickThrough")) $("setOverlayClickThrough").checked = ovCt;
     const ovSeg = $("overlayThemeSeg");
     if (ovSeg) {
       ovSeg.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.theme === ovTheme));
@@ -941,9 +971,11 @@
       settingsHydrated = true;
       if ($("setTransport")) $("setTransport").value = sets.transport || "spp";
       $("setStepGoal").value = String(goal);
+      if ($("setAutoStart")) $("setAutoStart").checked = !!sets.autoStart;
       $("setAutoSyncTime").checked = !!sets.autoSyncTime;
       $("setAutoReconnect").checked = !!sets.autoReconnect;
       $("setHrAlert").value = String(sets.hrAlertMax || 0);
+      if ($("setLowBatt")) $("setLowBatt").value = String(sets.lowBatteryAlert ?? 20);
     }
     $("cfgBadge").textContent = cfg.hasKey && cfg.address ? "已配置" : "需配置";
     if (!configHydrated && s.config) {
@@ -1078,6 +1110,10 @@
       const next = !!e.target.checked;
       applyOverlay({ alwaysOnTop: next }, next ? "浮窗已设为总在其他窗口之前" : "已取消浮窗置顶");
     });
+    $("setOverlayClickThrough")?.addEventListener("change", (e) => {
+      const next = !!e.target.checked;
+      applyOverlay({ clickThrough: next }, next ? "浮窗已锁定鼠标穿透（游戏防误触）" : "已解锁浮窗鼠标交互（可拖拽）");
+    });
     $("overlayThemeSeg")?.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const theme = btn.dataset.theme === "moon" ? "moon" : "dark";
@@ -1085,19 +1121,40 @@
       });
     });
 
-    // 保存偏好设置
-    $("btnSaveSettings")?.addEventListener("click", async () => {
-      const hrAlertMax = Number($("setHrAlert").value || 0);
-      if (hrAlertMax > 0 && "Notification" in window && Notification.permission === "default") {
+    // 趋势分类筛选
+    $("trendsCatPills")?.querySelectorAll(".cat-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.cat || "all";
+        $("trendsCatPills").querySelectorAll(".cat-pill").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll("#view-trends .chart-card").forEach((card) => {
+          const match = cat === "all" || card.dataset.cat === cat;
+          card.classList.toggle("cat-hidden", !match);
+        });
+      });
+    });
+
+    // 偏好设置：全部改为修改即自动保存
+    const saveInstantSetting = async (patch, msg) => {
+      if ((patch.hrAlertMax > 0 || patch.lowBatteryAlert > 0) && "Notification" in window && Notification.permission === "default") {
         try { await Notification.requestPermission(); } catch (_) {}
       }
-      await post("/api/settings", "偏好设置已保存", {
-        transport: $("setTransport")?.value || "spp",
-        stepGoal: Number($("setStepGoal").value || 8000),
-        autoSyncTime: $("setAutoSyncTime").checked,
-        autoReconnect: $("setAutoReconnect").checked,
-        hrAlertMax,
-      });
+      await post("/api/settings", msg, patch);
+    };
+    $("setTransport")?.addEventListener("change", (e) => saveInstantSetting({ transport: e.target.value }, "连接通道已更新"));
+    $("setAutoStart")?.addEventListener("change", (e) => saveInstantSetting({ autoStart: e.target.checked }, e.target.checked ? "已开启开机静默自启" : "已关闭开机自启"));
+    $("setAutoSyncTime")?.addEventListener("change", (e) => saveInstantSetting({ autoSyncTime: e.target.checked }, e.target.checked ? "已开启连接后自动对时" : "已关闭自动对时"));
+    $("setAutoReconnect")?.addEventListener("change", (e) => saveInstantSetting({ autoReconnect: e.target.checked }, e.target.checked ? "已开启断线自动重连" : "已关闭断线自动重连"));
+    $("setStepGoal")?.addEventListener("change", (e) => {
+      const n = Number(e.target.value || 8000);
+      if (n >= 1000 && n <= 100000) saveInstantSetting({ stepGoal: Math.round(n) }, `每日步数目标已设为 ${fmt(Math.round(n))} 步`);
+    });
+    $("setHrAlert")?.addEventListener("change", (e) => {
+      const n = Math.max(0, Math.min(220, Number(e.target.value || 0)));
+      saveInstantSetting({ hrAlertMax: Math.round(n) }, n > 0 ? `高心率提醒已设为 ${Math.round(n)} bpm` : "已关闭高心率提醒");
+    });
+    $("setLowBatt")?.addEventListener("change", (e) => {
+      const n = Math.max(0, Math.min(50, Number(e.target.value || 0)));
+      saveInstantSetting({ lowBatteryAlert: Math.round(n) }, n > 0 ? `低电量提醒已设为 ${Math.round(n)}%` : "已关闭低电量提醒");
     });
 
     // BLE 扫描
@@ -1175,6 +1232,7 @@
   function switchTab(name) {
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === name));
+    window.scrollTo({ top: 0, behavior: "instant" });
     if (name === "log") { logPinnedBottom = true; const box = $("logBox"); if (box) box.scrollTop = box.scrollHeight; }
   }
 
@@ -1185,6 +1243,17 @@
       logPinnedBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
     });
     $("btnLogBottom")?.addEventListener("click", () => { logPinnedBottom = true; box.scrollTop = box.scrollHeight; });
+    $("btnLogCopy")?.addEventListener("click", async () => {
+      const text = (state.log || []).map((l) => l.t || "").join("\n");
+      if (!text) { toast("暂无日志可复制"); return; }
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("已复制全部运行日志到剪贴板");
+      } catch (_) {
+        toast("复制失败，请手动选中复制");
+      }
+    });
+    $("btnLogClear")?.addEventListener("click", () => post("/api/log/clear", "运行日志已清空"));
   }
 
   // ────────────────────────── boot

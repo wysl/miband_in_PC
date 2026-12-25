@@ -71,7 +71,11 @@
       font-size: 34px; font-weight: 700;
       letter-spacing: 0.3px;
       font-variant-numeric: tabular-nums;
+      transition: color .2s ease;
     }
+    .pill[data-zone="elevated"] .num { color: #ffba52; }
+    .pill[data-zone="high"] .num { color: #ff6058; }
+    .pill[data-zone="high"] .heart.beat { animation-duration: 0.65s; }
     .unit { font-size: 11.5px; font-weight: 600; }
     .sub { font-size: 10px; margin-top: 3px; opacity: 0.85; font-variant-numeric: tabular-nums; }
 
@@ -109,6 +113,9 @@
       </div>
     </div>
     <div class="tools" id="tools">
+      <button class="tbtn" id="btnLock" type="button" title="锁定鼠标穿透（游戏防误触，托盘或主窗口可解锁）">
+        <svg viewBox="0 0 24 24" fill="none"><rect x="5" y="11" width="14" height="9" rx="2" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
       <button class="tbtn" id="btnPin" type="button" title="切换总在最前">
         <svg viewBox="0 0 24 24" fill="none"><path d="M9 4h6l1 6 2 2v2h-5v6l-1 1-1-1v-6H6v-2l2-2 1-6Z" fill="currentColor"/></svg>
       </button>
@@ -132,6 +139,7 @@
         const hr = rt.heartRate;
         const has = typeof hr === "number" && hr > 10;
         $("hrNum").textContent = has ? String(hr) : "--";
+        $("pill").dataset.zone = !has ? "normal" : hr >= 130 ? "high" : hr >= 100 ? "elevated" : "normal";
         $("heartIcon").classList.toggle("beat", !!s.streaming && has);
         if (s.streaming && has) {
           $("hrSub").textContent = `实时 · ${rt.lastRealtimeAt || rt.hrTime || "推送中"}`;
@@ -154,6 +162,10 @@
         post("/api/overlay/drag");
       });
 
+      $("btnLock").addEventListener("click", (e) => {
+        e.stopPropagation();
+        post("/api/overlay", { clickThrough: true });
+      });
       $("btnPin").addEventListener("click", (e) => {
         e.stopPropagation();
         post("/api/overlay", { alwaysOnTop: !cur.alwaysOnTop });

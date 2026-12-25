@@ -213,16 +213,23 @@ fn apply_overlay_window(
     sidecar_port: u16,
     enabled: Option<bool>,
     always_on_top: Option<bool>,
+    click_through: Option<bool>,
 ) {
     let top = always_on_top.unwrap_or(true);
+    let ct = click_through.unwrap_or(false);
     if let Some(win) = app_handle.get_webview_window("overlay") {
         if let Some(aot) = always_on_top {
             let _ = win.set_always_on_top(aot);
         }
+        if let Some(ignore) = click_through {
+            let _ = win.set_ignore_cursor_events(ignore);
+        }
         if let Some(en) = enabled {
             if en {
                 let _ = win.show();
-                let _ = win.set_focus();
+                if !ct {
+                    let _ = win.set_focus();
+                }
             } else {
                 let _ = win.hide();
             }
@@ -240,7 +247,6 @@ fn apply_overlay_window(
             return;
         }
     };
-    // 优先出现在主窗口左侧，方便用户第一时间看到
     let (pos_x, pos_y) = app_handle
         .get_webview_window("main")
         .and_then(|m| {
@@ -265,7 +271,12 @@ fn apply_overlay_window(
         .always_on_top(top)
         .build()
     {
-        Ok(_) => append_log(dir, &format!("overlay created at ({:.0}, {:.0}) aot={}", pos_x, pos_y, top)),
+        Ok(w) => {
+            if ct {
+                let _ = w.set_ignore_cursor_events(true);
+            }
+            append_log(dir, &format!("overlay created at ({:.0}, {:.0}) aot={} ct={}", pos_x, pos_y, top, ct));
+        }
         Err(e) => append_log(dir, &format!("overlay build error: {}", e)),
     }
 }
@@ -334,10 +345,11 @@ fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, dir
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let enabled = v.get("enabled").and_then(|x| x.as_bool());
                 let always_on_top = v.get("alwaysOnTop").and_then(|x| x.as_bool());
+                let click_through = v.get("clickThrough").and_then(|x| x.as_bool());
                 let h = app_handle.clone();
                 let d = dir.clone();
                 let _ = app_handle.run_on_main_thread(move || {
-                    apply_overlay_window(&h, &d, sidecar_port, enabled, always_on_top);
+                    apply_overlay_window(&h, &d, sidecar_port, enabled, always_on_top, click_through);
                 });
             }
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
@@ -382,6 +394,9 @@ pub fn run() {
                     cmd.env("MIBAND_DATA_DIR", &dir);
                     cmd.env("PYTHONUTF8", "1");
                     cmd.env("PYTHONIOENCODING", "utf-8");
+                    if let Ok(exe_path) = std::env::current_exe() {
+                        cmd.env("MIBAND_EXE_PATH", exe_path);
+                    }
                     if let Some(cp) = ctl_port {
                         cmd.env("MIBAND_TAURI_CTL", format!("http://127.0.0.1:{}", cp));
                     }
@@ -462,10 +477,12 @@ pub fn run() {
                 .parse()
                 .map_err(|e| std::io::Error::other(format!("bad window url: {}", e)))?;
 
+            let start_minimized = std::env::args().any(|a| a == "--minimized");
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
                 .title("手环 · PC")
                 .inner_size(420.0, 810.0)
                 .min_inner_size(420.0, 810.0)
+                .visible(!start_minimized)
                 .resizable(true)
                 .center()
                 .build()?;
@@ -495,16 +512,18 @@ pub fn run() {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if v.get("overlayEnabled").and_then(|x| x.as_bool()) == Some(true) {
                         let aot = v.get("overlayAlwaysOnTop").and_then(|x| x.as_bool()).unwrap_or(true);
-                        apply_overlay_window(app.handle(), &dir, port, Some(true), Some(aot));
+                        let ct = v.get("overlayClickThrough").and_then(|x| x.as_bool()).unwrap_or(false);
+                        apply_overlay_window(app.handle(), &dir, port, Some(true), Some(aot), Some(ct));
                     }
                 }
             }
 
-            // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可切换浮窗/显示主窗口/完全退出
+            // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可切换浮窗/解锁穿透/显示主窗口/完全退出
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let overlay_item = MenuItem::with_id(app, "toggle_overlay", "显示/隐藏心率浮窗", true, None::<&str>)?;
+            let unlock_item = MenuItem::with_id(app, "unlock_overlay", "解锁浮窗鼠标穿透", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &overlay_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &overlay_item, &unlock_item, &quit_item])?;
             let sidecar_port_for_tray = port;
             let dir_for_tray = dir.clone();
             let mut tray_builder = TrayIconBuilder::new()
@@ -528,7 +547,13 @@ pub fn run() {
                                 let _ = w.show();
                             }
                         } else {
-                            apply_overlay_window(app_handle, &dir_for_tray, sidecar_port_for_tray, Some(true), Some(true));
+                            apply_overlay_window(app_handle, &dir_for_tray, sidecar_port_for_tray, Some(true), Some(true), Some(false));
+                        }
+                    }
+                    "unlock_overlay" => {
+                        if let Some(w) = app_handle.get_webview_window("overlay") {
+                            let _ = w.set_ignore_cursor_events(false);
+                            let _ = w.show();
                         }
                     }
                     "quit" => {

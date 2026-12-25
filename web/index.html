@@ -127,7 +127,8 @@
           </div>
           <div class="spo2-body">
             <div class="spo2-main">
-              <span class="spo2-num" id="vSpo2">--</span><small>%</small>
+              <div class="spo2-avg-wrap"><span class="spo2-num" id="vSpo2">--</span><small>%</small></div>
+              <div class="spo2-cur-pill" id="spo2CurPill" hidden>当前 <b id="vSpo2Cur">--</b>%</div>
             </div>
             <div class="spo2-gauge" aria-hidden="true">
               <div class="spo2-track">
@@ -207,7 +208,15 @@
         </div>
       </div>
 
-      <article class="card chart-card">
+      <!-- 趋势分类筛选 -->
+      <div class="cat-pills" id="trendsCatPills" role="tablist" aria-label="趋势分类">
+        <button class="cat-pill active" type="button" data-cat="all">全部</button>
+        <button class="cat-pill" type="button" data-cat="activity">活动</button>
+        <button class="cat-pill" type="button" data-cat="sleep">睡眠</button>
+        <button class="cat-pill" type="button" data-cat="vitals">生理</button>
+      </div>
+
+      <article class="card chart-card" data-cat="activity">
         <div class="card-head">
           <span class="chip chip-coral">步数趋势</span>
           <div class="seg-toggle" id="stepsRangeSeg" role="group" aria-label="步数时间范围">
@@ -219,7 +228,7 @@
         <div class="chart-foot" id="dailyStepsFoot">点击上方「立即同步」拉取云端近 30 天步数</div>
       </article>
 
-      <article class="card chart-card">
+      <article class="card chart-card" data-cat="activity">
         <div class="card-head">
           <span class="chip chip-amber">日消耗卡路里</span>
           <div class="seg-toggle" id="calRangeSeg" role="group" aria-label="卡路里时间范围">
@@ -231,7 +240,7 @@
         <div class="chart-foot" id="dailyCalFoot">点击上方「立即同步」拉取云端近 30 天卡路里</div>
       </article>
 
-      <article class="card chart-card">
+      <article class="card chart-card" data-cat="sleep">
         <div class="card-head">
           <span class="chip chip-mint">近 7 天睡眠</span>
           <span class="mini" id="sleepHistMeta">深睡 · 浅睡 · REM</span>
@@ -245,7 +254,7 @@
         <div class="chart-foot" id="sleepHistFoot">暂无多晚睡眠记录</div>
       </article>
 
-      <article class="card chart-card">
+      <article class="card chart-card" data-cat="activity">
         <div class="card-head">
           <span class="chip chip-sand">近 24 小时</span>
           <span class="mini" id="hourlyMeta">步数 / 心率分布</span>
@@ -254,7 +263,7 @@
         <div class="chart-foot" id="hourlyFoot">同步健康数据后显示近 24 小时每小时步数与心率</div>
       </article>
 
-      <article class="card chart-card">
+      <article class="card chart-card" data-cat="vitals">
         <div class="card-head">
           <span class="chip chip-coral">静息心率 &amp; 日区间</span>
           <div class="seg-toggle" id="rhrRangeSeg" role="group" aria-label="静息心率时间范围">
@@ -266,7 +275,7 @@
         <div class="chart-foot" id="rhrFoot">静息心率折线与每日最低–最高心率区间</div>
       </article>
 
-      <article class="card chart-card">
+      <article class="card chart-card" data-cat="vitals">
         <div class="card-head">
           <span class="chip chip-sky">血氧 SpO2 趋势</span>
           <div class="seg-toggle" id="spo2RangeSeg" role="group" aria-label="血氧时间范围">
@@ -278,7 +287,7 @@
         <div class="chart-foot" id="spo2TrendFoot">每日血氧均值与最低值（虚线为 95% 参考线）</div>
       </article>
 
-      <article class="card chart-card">
+      <article class="card chart-card" data-cat="activity">
         <div class="card-head">
           <span class="chip chip-amber">中高强度 &amp; 心率区间</span>
           <div class="seg-toggle" id="zoneRangeSeg" role="group" aria-label="运动强度时间范围">
@@ -296,7 +305,7 @@
         <div class="chart-foot" id="zoneFoot">暂无心率区间与中高强度运动记录</div>
       </article>
 
-      <article class="card chart-card" id="weightCard" hidden>
+      <article class="card chart-card" id="weightCard" data-cat="vitals" hidden>
         <div class="card-head">
           <span class="chip chip-mint">体重变化</span>
           <span class="mini" id="weightMeta">近 60 天</span>
@@ -391,6 +400,10 @@
           <label class="switch"><input id="setOverlayTop" type="checkbox" checked><span></span></label>
         </div>
         <div class="setting-row">
+          <div class="sr-text"><b>锁定鼠标穿透（游戏防误触）</b><small>开启后点击穿透给游戏，可从此处或托盘解锁</small></div>
+          <label class="switch"><input id="setOverlayClickThrough" type="checkbox"><span></span></label>
+        </div>
+        <div class="setting-row">
           <div class="sr-text"><b>浮窗底色（5% 透明）</b><small>按游戏画面明暗切换月白色或黑底色</small></div>
           <div class="seg-toggle" id="overlayThemeSeg" role="group" aria-label="浮窗底色">
             <button class="seg-btn" type="button" data-theme="moon">月白色</button>
@@ -399,7 +412,7 @@
         </div>
       </article>
 
-      <!-- 偏好设置 -->
+      <!-- 偏好设置（全部修改即自动保存） -->
       <article class="card form-card">
         <h3>偏好设置</h3>
         <div class="setting-row">
@@ -415,6 +428,10 @@
           <input class="num-input" id="setStepGoal" type="number" min="1000" max="100000" step="500" value="8000">
         </div>
         <div class="setting-row">
+          <div class="sr-text"><b>开机自动启动</b><small>开机静默最小化到系统托盘</small></div>
+          <label class="switch"><input id="setAutoStart" type="checkbox"><span></span></label>
+        </div>
+        <div class="setting-row">
           <div class="sr-text"><b>连接后自动对时</b><small>鉴权成功后自动同步 PC 时间</small></div>
           <label class="switch"><input id="setAutoSyncTime" type="checkbox" checked><span></span></label>
         </div>
@@ -426,7 +443,10 @@
           <div class="sr-text"><b>高心率提醒阈值</b><small>bpm，设为 0 关闭通知提醒</small></div>
           <input class="num-input" id="setHrAlert" type="number" min="0" max="220" step="5" value="0">
         </div>
-        <button class="btn soft full-btn" id="btnSaveSettings" type="button">保存偏好设置</button>
+        <div class="setting-row">
+          <div class="sr-text"><b>低电量提醒阈值</b><small>%，低于该电量发系统通知（0 关闭）</small></div>
+          <input class="num-input" id="setLowBatt" type="number" min="0" max="50" step="5" value="20">
+        </div>
       </article>
 
       <!-- 蓝牙扫描与设备配置 -->
@@ -457,11 +477,13 @@
         </div>
       </details>
 
-      <article class="card tip-card">
-        <h3>连接说明</h3>
-        <p><strong>「开始连接」只负责直接重连</strong>：适用于已配对后蓝牙断开、离开范围回来。已配对时只尝试直接连接，<strong>不会删除配对，也不会重新配对</strong>；尚未配对时会提示你先用「新连接 / 重新匹配」。</p>
-        <p><strong>「新连接 / 重新匹配」</strong>：首次连接或需要重新配对时使用——会先删除旧配对（如有），再让手环进入<strong>配对 / 可连接模式</strong>并在<strong>手环屏幕</strong>上点“允许”，完成后自动连接。配对时请关闭手机蓝牙，PC 上不用操作。</p>
-      </article>
+      <details class="card tip-card tip-details">
+        <summary><span>连接说明与切换指南</span><small>展开查看</small></summary>
+        <div class="tip-body">
+          <p><strong>从手机 APP 切换到 PC</strong>：先关闭手机蓝牙，在手环进入<strong>设置 → 连接新手机</strong>（不会丢失手环内已有数据），再点「新连接 / 重新匹配」并在手环屏幕点“允许”。</p>
+          <p><strong>「开始连接」只负责直接重连</strong>：适用于已配对后蓝牙断开、离开范围回来，<strong>不会删除或修改配对</strong>。</p>
+        </div>
+      </details>
     </section>
 
     <!-- ═════════════ LOG ═════════════ -->
@@ -473,7 +495,11 @@
       <article class="card log-card">
         <div class="log-head">
           <span class="chip chip-sand">PROTOCOL</span>
-          <button class="link-btn" id="btnLogBottom" type="button">回到最新 ↓</button>
+          <div class="log-tools">
+            <button class="link-btn" id="btnLogCopy" type="button">复制</button>
+            <button class="link-btn" id="btnLogClear" type="button">清空</button>
+            <button class="link-btn" id="btnLogBottom" type="button">最新 ↓</button>
+          </div>
         </div>
         <div class="log-box" id="logBox" aria-live="polite"></div>
       </article>

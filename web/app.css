@@ -314,9 +314,9 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
   display: flex;
   flex-direction: column;
 }
-.duo-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.duo-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .spo2-ico, .sleep-ico {
-  width: 32px; height: 32px; border-radius: 11px;
+  width: 30px; height: 30px; border-radius: 10px;
   display: grid; place-items: center; flex: none;
 }
 .spo2-ico { background: #e6f4ff; color: #1976d2; }
@@ -345,9 +345,17 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
   margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line);
   display: flex; flex-direction: column; flex: 1;
 }
-.spo2-main { display: flex; align-items: baseline; gap: 4px; line-height: 1; }
+.spo2-main { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; line-height: 1; }
+.spo2-avg-wrap { display: inline-flex; align-items: baseline; gap: 3px; }
 .spo2-num { font-family: var(--num); font-size: 32px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .spo2-main small { font-size: 12px; color: var(--muted); font-weight: 600; }
+.spo2-cur-pill {
+  font-size: 10.5px; font-weight: 600; color: #1565c0;
+  background: #eaf5ff; border: 1px solid rgba(21, 101, 192, .14);
+  padding: 3px 7px; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.spo2-cur-pill[hidden] { display: none; }
+.spo2-cur-pill b { font-family: var(--num); font-size: 12px; }
 .spo2-gauge { margin-top: 11px; }
 .spo2-track { position: relative; display: flex; gap: 2px; height: 7px; border-radius: 99px; }
 .spo2-track i { display: block; height: 100%; border-radius: 99px; }
@@ -426,6 +434,16 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
 .sum-val.up { color: var(--ok); }
 .sum-val.down { color: #c2382d; }
 .sum-sub { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ───────────── trends category filter pills ───────────── */
+.cat-pills { display: flex; gap: 6px; margin-bottom: 12px; }
+.cat-pill {
+  flex: 1; border: 1px solid rgba(103, 76, 44, .09); background: rgba(255, 253, 251, .75);
+  color: var(--muted); font-size: 12px; font-weight: 600; padding: 7px 8px;
+  border-radius: 12px; cursor: pointer; transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.cat-pill.active { background: var(--card); color: var(--accent-deep); border-color: #ffd0ad; box-shadow: 0 6px 14px -12px rgba(180, 70, 10, .45); }
+.chart-card.cat-hidden { display: none; }
 
 /* ───────────── trends charts & segmented toggle ───────────── */
 .seg-toggle {
@@ -579,9 +597,18 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
 .tip-card p:last-child { margin-bottom: 0; }
 .tip-card strong { color: var(--ink); font-weight: 600; }
 
+.tip-details summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  font-size: 13px; font-weight: 700; color: var(--ink);
+}
+.tip-details summary::-webkit-details-marker { display: none; }
+.tip-details summary small { font-size: 11px; color: var(--muted); font-weight: 500; }
+.tip-body { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+
 /* ───────────── log view ───────────── */
 .log-card { padding: 14px 14px 10px; }
 .log-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 0 3px; }
+.log-tools { display: flex; align-items: center; gap: 10px; }
 .log-box { height: 56vh; min-height: 280px; overflow-y: auto; border-radius: 16px; background: #faf7f2; border: 1px solid #f0e9df; padding: 11px 12px; scroll-behavior: smooth; }
 .log-line { font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace; font-size: 11px; line-height: 1.7; color: #5f574e; white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
 .log-line.warn { color: var(--warn); }
