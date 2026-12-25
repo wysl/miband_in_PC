@@ -9,6 +9,17 @@
 </head>
 <body>
 <div class="app" id="app">
+  <div class="win-bar" id="winBar" hidden>
+    <div class="win-drag" id="winDrag" title="按住拖动窗口"></div>
+    <div class="win-btns">
+      <button class="win-btn" id="winMin" type="button" title="最小化" aria-label="最小化">
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+      <button class="win-btn win-close" id="winClose" type="button" title="隐藏到系统托盘" aria-label="关闭到托盘">
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
   <main>
     <!-- ═════════════ HOME ═════════════ -->
     <section class="view active" id="view-home" data-view="home">

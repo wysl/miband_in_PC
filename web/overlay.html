@@ -145,6 +145,8 @@
           $("hrSub").textContent = `实时 · ${rt.lastRealtimeAt || rt.hrTime || "推送中"}`;
         } else if (s.connected) {
           $("hrSub").textContent = has ? `已连接 · ${rt.hrTime || ""}` : "等待心率…";
+        } else if (s.source === "cloud") {
+          $("hrSub").textContent = has ? `云端 · ${rt.hrTime || s.lastSync || ""}` : "云端同步中";
         } else {
           $("hrSub").textContent = has ? `缓存 · ${rt.hrTime || s.lastSync || ""}` : "未连接";
         }

@@ -794,20 +794,21 @@
     const connected = !!s.connected, busy = !!s.busy;
 
     // header status
+    const isCloud = !connected && s.source === "cloud";
     const pill = $("statusPill");
-    const pstate = busy ? "busy" : connected ? "live" : "cache";
+    const pstate = busy ? "busy" : connected ? "live" : isCloud ? "cloud" : "cache";
     pill.dataset.state = pstate;
     const batt = Number(dev.battery || 0);
     const battSuffix = batt > 0 ? ` · ${batt}%` : "";
-    $("statusText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? `已连接${battSuffix}` : (s.reconnecting ? "重连中…" : "缓存数据");
+    $("statusText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? `已连接${battSuffix}` : (s.reconnecting ? "重连中…" : isCloud ? "云端同步" : "缓存数据");
     const stDisc = $("stDisconnect"), stConn = $("stConnect"), stPairM = $("stPair");
     if (stDisc) stDisc.hidden = !connected;
     if (stConn) stConn.hidden = connected;
     if (stPairM) stPairM.hidden = connected;
     const statusMenuEl = $("statusMenu");
     if (statusMenuEl) statusMenuEl.dataset.mode = connected ? "online" : "offline";
-    $("stHeadTitle").textContent = connected ? `手环已连接${battSuffix}` : "手环未连接";
-    $("stHeadSub").textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : (s.reconnecting ? "正在后台尝试自动重连…" : "当前显示的是缓存数据");
+    $("stHeadTitle").textContent = connected ? `手环已连接${battSuffix}` : (isCloud ? "云端同步模式" : "手环未连接");
+    $("stHeadSub").textContent = connected ? (s.streaming ? "实时流正在推送" : "已连接 · 可开启实时流") : (s.reconnecting ? "正在后台尝试自动重连…" : isCloud ? "每 3 分钟从小米云端同步今日数据" : "当前显示的是缓存数据");
     if (busy && statusMenuOpen) setStatusMenu(false);
 
     // home numbers
@@ -860,16 +861,17 @@
       lastHrSeen = null; lastHrChangeAt = null;
     }
     const hrWhenEl = $("hrWhen");
-    hrWhenEl.textContent = streaming ? "实时流" : (connected ? (hrBusy ? "开启中…" : "已连接") : "缓存");
+    hrWhenEl.textContent = streaming ? "实时流" : (connected ? (hrBusy ? "开启中…" : "已连接") : (isCloud ? "云端" : "缓存"));
     hrWhenEl.classList.toggle("live", streaming);
     const hrNote = $("hrNote");
     if (hrBusy) hrNote.textContent = "正在开启实时统计流…";
     else if (streaming) hrNote.textContent = hasHr ? `实时流推送中 · 最近心率 ${lastHrChangeAt ? fmtClock(lastHrChangeAt) : (rt.hrTime || "刚刚")}` : "实时流运行中，等待手环推送心率（约 15 秒）";
     else if (connected) hrNote.textContent = hasHr ? `最近测量 ${rt.hrTime || "--:--"} · 点「开启实时流」持续更新` : "点「开启实时流」开始持续测量";
+    else if (isCloud) hrNote.textContent = hasHr ? `云端同步 · 最近心率 ${rt.hrTime || s.lastSync}（每3分钟刷新）` : "云端同步中，等待今日心率数据";
     else hrNote.textContent = hasHr ? `最近一次实时测量（${rt.hrTime || s.lastSync}）` : "连接后测量实时心率";
     sparkline(s.hrHistory || (hasHr ? [{ t: rt.hrTime || "", v: hr }] : []));
 
-    $("heroSync").textContent = `${connected ? "实时" : "缓存"} · ${s.lastSync || "--:--"}`;
+    $("heroSync").textContent = `${connected ? "实时" : isCloud ? "云端" : "缓存"} · ${s.lastSync || "--:--"}`;
 
     // spo2 & sleep & trends
     const latestSlp = (s.health && s.health.sleep) || s.sleep || null;
@@ -946,6 +948,12 @@
     }
     const trendsBanner = $("trendsCloudBanner");
     if (trendsBanner) trendsBanner.hidden = !!cloud.loggedIn;
+
+    // Tauri 桌面无边框窗口控制栏（浏览器访问时自动隐藏）
+    const isDesktop = !!s.tauriDesktop;
+    document.body.classList.toggle("tauri-desktop", isDesktop);
+    const winBar = $("winBar");
+    if (winBar) winBar.hidden = !isDesktop;
 
     // 桌面心率浮窗控件同步
     const ovOn = !!sets.overlayEnabled;
@@ -1255,6 +1263,23 @@
     $("btnLogClear")?.addEventListener("click", () => post("/api/log/clear", "运行日志已清空"));
   }
 
+  function bindWindowControls() {
+    const startDrag = (e) => {
+      if (e.button !== 0 || !state.tauriDesktop) return;
+      if (e.target.closest("button, a, input, select, textarea, [role='button'], .status-wrap")) return;
+      e.preventDefault();
+      fetch("/api/window/drag", { method: "POST" }).catch(() => {});
+    };
+    $("winDrag")?.addEventListener("mousedown", startDrag);
+    document.querySelectorAll(".hello").forEach((el) => el.addEventListener("mousedown", startDrag));
+    $("winMin")?.addEventListener("click", () => {
+      fetch("/api/window/minimize", { method: "POST" }).catch(() => {});
+    });
+    $("winClose")?.addEventListener("click", () => {
+      fetch("/api/window/close", { method: "POST" }).catch(() => {});
+    });
+  }
+
   // ────────────────────────── boot
   renderClock();
   setInterval(renderClock, 20000);
@@ -1263,6 +1288,7 @@
   bindTabs();
   bindStatusMenu();
   bindSparkHover();
+  bindWindowControls();
 
   const isFile = location.protocol === "file:";
   if (!isFile) {

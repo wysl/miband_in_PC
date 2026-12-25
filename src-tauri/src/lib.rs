@@ -15,7 +15,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -341,6 +343,27 @@ fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, dir
                         let _ = w.start_dragging();
                     }
                 });
+            } else if path == "/window/drag" {
+                let h = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    if let Some(w) = h.get_webview_window("main") {
+                        let _ = w.start_dragging();
+                    }
+                });
+            } else if path == "/window/minimize" {
+                let h = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    if let Some(w) = h.get_webview_window("main") {
+                        let _ = w.minimize();
+                    }
+                });
+            } else if path == "/window/close" {
+                let h = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    if let Some(w) = h.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                });
             } else if path == "/overlay" {
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let enabled = v.get("enabled").and_then(|x| x.as_bool());
@@ -482,26 +505,21 @@ pub fn run() {
                 .title("手环 · PC")
                 .inner_size(420.0, 810.0)
                 .min_inner_size(420.0, 810.0)
+                .decorations(false)
+                .shadow(true)
                 .visible(!start_minimized)
                 .resizable(true)
                 .center()
                 .build()?;
 
-            // 将 Windows 11 原生标题栏染成与页面顶部一致的暖米白（#f8ece3 → BGR 0x00E3ECF8），消除断层
+            // 无边框模式下启用 Windows 11 原生圆角（保留阴影与边缘缩放，渐变背景直通窗口顶边）
             if let Ok(hwnd) = win.hwnd() {
-                let caption_bgr: u32 = 0x00E3ECF8;
-                let text_bgr: u32 = 0x00141619; // 深暖墨色 #191614
+                let corner_pref: u32 = DWMWCP_ROUND as u32;
                 unsafe {
                     let _ = DwmSetWindowAttribute(
                         hwnd.0 as _,
-                        DWMWA_CAPTION_COLOR as u32,
-                        &caption_bgr as *const u32 as *const _,
-                        std::mem::size_of::<u32>() as u32,
-                    );
-                    let _ = DwmSetWindowAttribute(
-                        hwnd.0 as _,
-                        DWMWA_TEXT_COLOR as u32,
-                        &text_bgr as *const u32 as *const _,
+                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                        &corner_pref as *const u32 as *const _,
                         std::mem::size_of::<u32>() as u32,
                     );
                 }

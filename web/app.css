@@ -64,6 +64,55 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
   padding: 14px 20px 88px;
   position: relative;
 }
+body.tauri-desktop .app {
+  padding-top: 26px;
+}
+
+/* ───────────── frameless window controls (Tauri desktop only) ───────────── */
+.win-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 26px;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 3px 8px 0;
+  pointer-events: none;
+}
+.win-bar[hidden] { display: none; }
+.win-drag {
+  flex: 1;
+  height: 100%;
+  pointer-events: auto;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.win-drag:active { cursor: grabbing; }
+.win-btns {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: auto;
+}
+.win-btn {
+  width: 26px;
+  height: 24px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(75, 68, 61, .52);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+.win-btn svg { width: 11px; height: 11px; }
+.win-btn:hover { background: rgba(90, 66, 40, .09); color: var(--ink); }
+.win-btn.win-close:hover { background: rgba(255, 85, 75, .14); color: #d9382e; }
 
 /* ───────────── status pill & dropdown ───────────── */
 .hello-meta { position: relative; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
@@ -138,6 +187,8 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
 }
 .status-pill[data-state="live"] { color: var(--ok); border-color: rgba(22, 124, 91, .18); background: rgba(244, 252, 248, .86); }
 .status-pill[data-state="live"] .dot { background: #18a679; box-shadow: 0 0 0 3px rgba(24, 166, 121, .16); }
+.status-pill[data-state="cloud"] { color: #0e7490; border-color: rgba(14, 116, 144, .18); background: rgba(240, 250, 253, .9); }
+.status-pill[data-state="cloud"] .dot { background: #0ea5c6; box-shadow: 0 0 0 3px rgba(14, 165, 198, .16); }
 .status-pill[data-state="busy"] { color: var(--accent-deep); }
 .status-pill[data-state="busy"] .dot { background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.8); } }

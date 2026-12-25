@@ -246,11 +246,15 @@ class Service:
         self.stream_task: asyncio.Task | None = None
         self.battery_task: asyncio.Task | None = None
         self.auto_sync_task: asyncio.Task | None = None
+        self.cloud_poll_task: asyncio.Task | None = None
         self.reconnect_task: asyncio.Task | None = None
         self.qr_task: asyncio.Task | None = None
         self._qr_png: bytes = b""
         self._manual_disconnect = False
         self._auto_syncing = False
+        self._cloud_poll_sig: tuple | None = None
+        self._last_live_hr_ts: int = 0
+        self._realtime_date: str = time.strftime("%Y-%m-%d")
         self._last_cache_save = 0.0
         self.subscribers: set = set()
         self._cached_payload: bytes = b"{}"
@@ -551,6 +555,11 @@ class Service:
 
     def start_overlay_drag(self) -> bool:
         return self._notify_tauri("/overlay/drag", {})
+
+    def window_action(self, action: str) -> bool:
+        if action not in ("drag", "minimize", "close"):
+            return False
+        return self._notify_tauri(f"/window/{action}", {})
 
     def update_config(self, data: dict) -> dict:
         addr = str(data.get("address") or "").strip()
@@ -868,9 +877,55 @@ class Service:
             self.patch(reconnecting=False)
 
     async def _start_auto_sync(self):
-        if self.auto_sync_task is not None and not self.auto_sync_task.done():
-            return
-        self.auto_sync_task = asyncio.create_task(self._auto_sync_loop())
+        if self.auto_sync_task is None or self.auto_sync_task.done():
+            self.auto_sync_task = asyncio.create_task(self._auto_sync_loop())
+        if self.cloud_poll_task is None or self.cloud_poll_task.done():
+            self.cloud_poll_task = asyncio.create_task(self._cloud_live_loop())
+
+    async def _cloud_live_loop(self):
+        """未连接 PC（手环连手机）且已登录小米账号时，每 3 分钟轻量刷新今日云端数据（心率/血氧/步数/热量/强度）。
+        启动后的首次同步由 _auto_sync_loop 负责，避免并发写 health.json；
+        若遇到限流或网络异常，自动退避到 10 分钟，恢复后再回到 3 分钟。
+        """
+        backoff_sec = 180
+        err_logged = False
+        try:
+            while True:
+                await asyncio.sleep(backoff_sec)
+                if (
+                    self.session is None
+                    and not self.state.get("busy")
+                    and not self._auto_syncing
+                    and _find_token_path() is not None
+                ):
+                    self._auto_syncing = True
+                    try:
+                        res = await health_mod.sync_cloud_today()
+                        if res.get("ok"):
+                            backoff_sec = 180
+                            err_logged = False
+                            self._refresh_health_state(source_if_offline="cloud")
+                            sig = (res.get("steps"), res.get("hrLatest"), res.get("hrLatestTime"), res.get("spo2Latest"), res.get("spo2LatestTime"))
+                            if sig != self._cloud_poll_sig:
+                                self._cloud_poll_sig = sig
+                                parts = []
+                                if res.get("hrLatest"):
+                                    parts.append(f"心率 {res['hrLatest']} bpm ({res.get('hrLatestTime') or '--:--'})")
+                                if res.get("spo2Latest"):
+                                    parts.append(f"血氧 {res['spo2Latest']}% ({res.get('spo2LatestTime') or '--:--'})")
+                                if res.get("steps"):
+                                    parts.append(f"步数 {res['steps']}")
+                                if parts:
+                                    self.add_log("云端定时同步：" + " · ".join(parts))
+                    except Exception as e:
+                        backoff_sec = 600
+                        if not err_logged:
+                            err_logged = True
+                            self.add_log(f"云端轻量刷新暂遇异常，已退避至 10 分钟重试：{type(e).__name__}", "warn")
+                    finally:
+                        self._auto_syncing = False
+        except asyncio.CancelledError:
+            pass
 
     async def _silent_sync(self, reason: str = "每15分钟"):
         """静默后台同步（不阻塞实时流与 UI 操作）：已连接时同步今日手环活动，已登录小米账号时同步云端健康。"""
@@ -897,7 +952,7 @@ class Service:
                 except Exception as e:
                     self.add_log(f"后台同步云端健康跳过：{type(e).__name__}", "warn")
             if updated:
-                self._refresh_health_state()
+                self._refresh_health_state(source_if_offline="cloud" if has_cloud else None)
                 self.add_log(f"后台自动同步完成（{reason}）：血氧 / 睡眠 / 趋势已刷新")
         finally:
             self._auto_syncing = False
@@ -905,7 +960,7 @@ class Service:
     async def _auto_sync_loop(self):
         """启动后先静默拉取一次云端（若已登录），此后每 15 分钟静默自动同步一次。"""
         try:
-            await asyncio.sleep(5)
+            await asyncio.sleep(3)
             if _find_token_path() is not None and not self.state.get("busy"):
                 await self._silent_sync("启动刷新")
             while True:
@@ -1122,6 +1177,8 @@ class Service:
             hr = int(hr)
             upd["heartRate"] = hr
             upd["hrTime"] = time.strftime("%H:%M")
+            self._last_live_hr_ts = int(time.time())
+            self._realtime_date = time.strftime("%Y-%m-%d")
             with self.lock:
                 hist = self.state.setdefault("hrHistory", [])
                 last_v = hist[-1]["v"] if hist and isinstance(hist[-1], dict) else (hist[-1] if hist else None)
@@ -1239,22 +1296,50 @@ class Service:
         except Exception as e:  # noqa: BLE001
             self.add_log(f"查找手环失败：{type(e).__name__}: {str(e)[:120]}", "err")
 
-    def _refresh_health_state(self):
-        """把 health.json 的最新摘要同步进 UI state。"""
+    def _refresh_health_state(self, source_if_offline: str | None = None):
+        """把 health.json 的最新摘要同步进 UI state。
+        优先级：蓝牙在线时以手环实时流为主；离线（手环连手机）时用云端今日心率/步数/热量/血氧实时更新首页，
+        且同一天内不会用较旧的云端数值覆盖更新的蓝牙实时数值；跨午夜自动清零。
+        """
         try:
             hum = health_mod.summary_for_ui()
             today = hum.get("today") or {}
+            today_key = str(hum.get("todayKey") or time.strftime("%Y-%m-%d"))
+            offline = self.session is None
             with self.lock:
+                day_changed = today_key != self._realtime_date
+                if day_changed:
+                    self._realtime_date = today_key
+                    self._last_live_hr_ts = 0
+                    self.state["realtime"]["steps"] = 0
+                    self.state["realtime"]["calories"] = 0
+                    self.state["hrHistory"] = []
                 self.state["health"] = hum
                 self.state["sleep"] = hum.get("sleep")
-                if today.get("steps") and today["steps"] > (self.state["realtime"].get("steps") or 0):
-                    self.state["realtime"]["steps"] = today["steps"]
-                if today.get("activeCalories") is not None and (self.state["realtime"].get("calories") or 0) == 0:
-                    self.state["realtime"]["calories"] = today["activeCalories"]
+                if today.get("steps") is not None:
+                    cur_steps = self.state["realtime"].get("steps") or 0
+                    if day_changed or today["steps"] > cur_steps:
+                        self.state["realtime"]["steps"] = today["steps"]
+                if today.get("activeCalories") is not None:
+                    cur_cal = self.state["realtime"].get("calories") or 0
+                    if day_changed or (offline and today["activeCalories"] > cur_cal) or cur_cal == 0:
+                        self.state["realtime"]["calories"] = today["activeCalories"]
                 if today.get("standHours") is not None:
                     self.state["realtime"]["standingHours"] = today["standHours"]
                 if today.get("hrResting"):
                     self.state["realtime"]["restingHr"] = today["hrResting"]
+                if offline:
+                    cloud_hr = hum.get("cloudHrSeries") or []
+                    if cloud_hr:
+                        last_pt = cloud_hr[-1]
+                        cloud_ts = int(last_pt.get("ts") or 0)
+                        if day_changed or cloud_ts >= self._last_live_hr_ts or not self.state["realtime"].get("heartRate"):
+                            if last_pt.get("v"):
+                                self.state["realtime"]["heartRate"] = int(last_pt["v"])
+                                self.state["realtime"]["hrTime"] = str(last_pt.get("t") or "")
+                            self.state["hrHistory"] = [{"t": str(p.get("t") or ""), "v": int(p["v"])} for p in cloud_hr[-60:] if p.get("v")]
+                    if source_if_offline:
+                        self.state["source"] = source_if_offline
                 self.state["lastSync"] = time.strftime("%H:%M")
             self._broadcast()
             self._persist_cache(force=True)
@@ -1270,7 +1355,7 @@ class Service:
             self.patch(busy=True, busyLabel="正在同步小米云端历史数据…")
             try:
                 res = await health_mod.sync_cloud_health(days=cloud_days, sleep_days=7, log_fn=self.add_log)
-                self._refresh_health_state()
+                self._refresh_health_state(source_if_offline="cloud")
                 self.add_log(
                     f"云端同步完成：每日健康 {res.get('daily', 0)} 天（步数/卡路里/血氧），睡眠 {res.get('sleep', 0)} 晚",
                     "ok",
@@ -1538,6 +1623,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **res})
             elif path == "/api/overlay/drag":
                 ok = self.svc.start_overlay_drag()
+                return self._json({"ok": ok})
+            elif path in ("/api/window/drag", "/api/window/minimize", "/api/window/close"):
+                ok = self.svc.window_action(path.rsplit("/", 1)[-1])
                 return self._json({"ok": ok})
             elif path == "/api/log/clear":
                 self.svc.clear_log()

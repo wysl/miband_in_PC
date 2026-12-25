@@ -731,7 +731,9 @@ async def _sync_own_cloud_health(client, days: int, sleep_days: int, log_fn=log.
     except Exception as e:
         log.warning("云端中高强度读取失败：%s", type(e).__name__)
 
-    # 7) 心率（近 7 天日区间/心率区间 + 近 24 小时明细）
+    # 7) 心率（近 7 天日区间/心率区间 + 近 24 小时明细 + 今日近期心率序列）
+    today_hr_pairs: list[tuple[int, int]] = []
+    today_str = now_local.strftime("%Y-%m-%d")
     try:
         raw_hr = await _fetch_own_fitness_pages(client, "heart_rate", hr_start_ts, end_ts, max_pages=15)
         hr_by_day: dict[str, list[int]] = {}
@@ -748,6 +750,8 @@ async def _sync_own_cloud_health(client, days: int, sleep_days: int, log_fn=log.
                 hr_by_day.setdefault(d_str, []).append(b)
                 if t_sec >= h24_start_ts:
                     h24_samples.append({"t": t_sec, "heartRate": b})
+                if d_str == today_str:
+                    today_hr_pairs.append((t_sec, b))
         for d_str, vals in hr_by_day.items():
             row = daily_cloud.setdefault(d_str, {"date": d_str, "origin": "cloud"})
             row["hrAvg"] = round(sum(vals) / len(vals))
@@ -769,6 +773,8 @@ async def _sync_own_cloud_health(client, days: int, sleep_days: int, log_fn=log.
                 row["hrZones"] = zones
     except Exception as e:
         log.warning("云端心率读取失败：%s", type(e).__name__)
+    today_hr_pairs.sort(key=lambda x: x[0])
+    today_hr_series = [{"t": _time_str(ts), "v": b, "ts": ts} for ts, b in today_hr_pairs[-60:]]
 
     # 8) 体重（近 60 天）
     weight_list: list[dict] = []
@@ -797,7 +803,145 @@ async def _sync_own_cloud_health(client, days: int, sleep_days: int, log_fn=log.
         log.warning("云端体重读取失败：%s", type(e).__name__)
 
     hourly_cloud = _aggregate_hourly(h24_samples) if h24_samples else {}
-    return sleep_entries, daily_cloud, hourly_cloud, weight_list
+    return sleep_entries, daily_cloud, hourly_cloud, weight_list, today_hr_series
+
+
+async def sync_cloud_today() -> dict:
+    """轻量云端今日刷新（仅拉今日 5 项并发，耗时约 0.3~0.7 秒）：
+    用于手环未连 PC（连接在手机）时每分钟保持心率、血氧、步数、卡路里、中高强度实时更新。
+    """
+    import asyncio as _asyncio
+    root = STATE.parent.parent
+    src = root / "mi-fitness" / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    from mi_fitness import MiHealthClient
+
+    token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
+    client = MiHealthClient.from_token(token_path)
+
+    now_local = dt.datetime.now(CN)
+    today_str = now_local.strftime("%Y-%m-%d")
+    today0 = int(now_local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    end_ts = int(now_local.timestamp()) + 3600
+
+    raw_hr, raw_spo2, raw_steps, raw_cal, raw_int = await _asyncio.gather(
+        _fetch_own_fitness_pages(client, "heart_rate", today0, end_ts, max_pages=2),
+        _fetch_own_fitness_pages(client, "spo2", today0, end_ts, max_pages=2),
+        _fetch_own_fitness_pages(client, "steps", today0, end_ts, max_pages=2),
+        _fetch_own_fitness_pages(client, "calories", today0, end_ts, max_pages=2),
+        _fetch_own_fitness_pages(client, "intensity", today0, end_ts, max_pages=2),
+    )
+
+    row: dict = {"date": today_str, "origin": "cloud"}
+    h24_samples: list[dict] = []
+
+    # 步数 / 距离 / 步数自带热量
+    tot_steps = 0
+    tot_dist = 0
+    tot_step_cal = 0
+    for it in raw_steps:
+        try:
+            v = json.loads(it.get("value") or "{}")
+        except Exception:
+            continue
+        t_sec = int(v.get("time") or it.get("time") or 0)
+        if _date(t_sec) != today_str:
+            continue
+        st = int(v.get("steps") or 0)
+        dist = int(v.get("distance") or 0)
+        cal = int(v.get("calories") or 0)
+        tot_steps += st
+        tot_dist += dist
+        tot_step_cal += cal
+        if st > 0 or cal > 0:
+            h24_samples.append({"t": t_sec, "steps": st, "calories": cal})
+    if tot_steps > 0:
+        row["steps"] = tot_steps
+    if tot_dist > 0:
+        row["distance"] = tot_dist
+        row["distanceKm"] = round(tot_dist / 1000.0, 2)
+
+    # 活动热量
+    tot_cal = 0
+    for it in raw_cal:
+        try:
+            v = json.loads(it.get("value") or "{}")
+        except Exception:
+            continue
+        t_sec = int(v.get("time") or it.get("time") or 0)
+        if _date(t_sec) != today_str:
+            continue
+        tot_cal += int(v.get("calories") or 0)
+    if tot_cal > 0:
+        row["activeCalories"] = tot_cal
+    elif tot_step_cal > 0:
+        row["activeCalories"] = tot_step_cal
+
+    # 血氧
+    spo2_pairs: list[tuple[int, int]] = []
+    for it in raw_spo2:
+        try:
+            v = json.loads(it.get("value") or "{}")
+        except Exception:
+            continue
+        t_sec = int(v.get("time") or it.get("time") or 0)
+        val = v.get("spo2")
+        if _date(t_sec) == today_str and val is not None and 70 <= int(val) <= 100:
+            spo2_pairs.append((t_sec, int(val)))
+    if spo2_pairs:
+        spo2_pairs.sort(key=lambda x: x[0])
+        vals = [p[1] for p in spo2_pairs]
+        row["spo2Avg"] = round(sum(vals) / len(vals))
+        row["spo2Min"] = min(vals)
+        row["spo2Max"] = max(vals)
+        row["spo2Latest"] = spo2_pairs[-1][1]
+        row["spo2LatestTime"] = _time_str(spo2_pairs[-1][0])
+
+    # 中高强度
+    int_mins = sum(1 for it in raw_int if _date(int(it.get("time") or 0)) == today_str)
+    if int_mins > 0:
+        row["intensityMin"] = int_mins
+
+    # 心率
+    hr_pairs: list[tuple[int, int]] = []
+    for it in raw_hr:
+        try:
+            v = json.loads(it.get("value") or "{}")
+        except Exception:
+            continue
+        t_sec = int(v.get("time") or it.get("time") or 0)
+        bpm = v.get("bpm") or v.get("heart_rate")
+        if _date(t_sec) == today_str and bpm is not None and 25 <= int(bpm) <= 240:
+            b = int(bpm)
+            hr_pairs.append((t_sec, b))
+            h24_samples.append({"t": t_sec, "heartRate": b})
+    hr_pairs.sort(key=lambda x: x[0])
+    if hr_pairs:
+        vals = [p[1] for p in hr_pairs]
+        row["hrAvg"] = round(sum(vals) / len(vals))
+        row["hrMin"] = min(vals)
+        row["hrMax"] = max(vals)
+    today_hr_series = [{"t": _time_str(ts), "v": b, "ts": ts} for ts, b in hr_pairs[-60:]]
+
+    if len(row) <= 2 and not today_hr_series:
+        return {"ok": False, "empty": True}
+
+    h = load_health()
+    hourly_cloud = _aggregate_hourly(h24_samples) if h24_samples else {}
+    h = _merge(h, [], {today_str: row}, hourly_cloud, [])
+    if today_hr_series:
+        h["cloudHrSeries"] = today_hr_series
+    save_health(h)
+    return {
+        "ok": True,
+        "steps": row.get("steps"),
+        "activeCalories": row.get("activeCalories"),
+        "spo2Latest": row.get("spo2Latest"),
+        "spo2LatestTime": row.get("spo2LatestTime"),
+        "hrLatest": today_hr_series[-1]["v"] if today_hr_series else None,
+        "hrLatestTime": today_hr_series[-1]["t"] if today_hr_series else None,
+    }
 
 
 async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info) -> dict:
@@ -824,7 +968,7 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
         return result
 
     # 优先：直接读取当前登录账号本人的数据
-    own_sleep, own_daily, own_hourly, own_weight = await _sync_own_cloud_health(client, days=days, sleep_days=sleep_days, log_fn=log_fn)
+    own_sleep, own_daily, own_hourly, own_weight, own_hr_series = await _sync_own_cloud_health(client, days=days, sleep_days=sleep_days, log_fn=log_fn)
     if own_sleep or own_daily:
         h = load_health()
         # 清理旧云端睡眠与纯云端每日记录（避免切换账号后残留其他亲友的历史数据）
@@ -832,6 +976,8 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
         h["daily"] = {d: r for d, r in (h.get("daily") or {}).items() if isinstance(r, dict) and r.get("origin") != "cloud"}
         if own_weight:
             h["weight"] = own_weight
+        if own_hr_series:
+            h["cloudHrSeries"] = own_hr_series
         h = _merge(h, own_sleep, own_daily, own_hourly, [])
         save_health(h)
         result["sleep"] = len(own_sleep)
@@ -1133,6 +1279,7 @@ def summary_for_ui() -> dict:
         "hourly": hourly_map,
         "hourly24": hourly24,
         "weight": h.get("weight", []),
+        "cloudHrSeries": h.get("cloudHrSeries", []),
         "dates": dates[:35],
         "updatedAt": h.get("updatedAt"),
         "files": len(h.get("files", [])),
