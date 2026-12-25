@@ -686,7 +686,8 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
                 if isinstance(latest, dict) and latest.get("spo2") is not None:
                     row["spo2Latest"] = int(latest["spo2"])
                     if latest.get("time"):
-                        row["spo2LatestTime"] = _time_str(int(latest["time"]))
+                        # 小米云端 latest_spo2.time 是把本地墙钟时间按 UTC 打包的时间戳，按 UTC 解析才得到真实本地 HH:MM
+                        row["spo2LatestTime"] = dt.datetime.fromtimestamp(int(latest["time"]), dt.timezone.utc).strftime("%H:%M")
             elif metric == "heart_rate":
                 if v.get("avg_rhr") is not None:
                     row["hrResting"] = int(v["avg_rhr"])
