@@ -462,8 +462,8 @@ async def _receive_file(band, timeout: float = 18.0) -> bytes | None:
             return data
 
 
-async def sync_health(band, days: int = 7, log_fn=log.info, max_files: int = 60) -> dict:
-    """拉取并解析近 days 天的睡眠/每日汇总/明细。返回本次新增结果摘要，同时合并写入 health.json。"""
+async def sync_health(band, days: int = 7, log_fn=log.info, max_files: int = 60, ack_files: bool = False) -> dict:
+    """拉取并解析近 days 天的睡眠/每日汇总/明细（默认只读，不向手环发送 ACK，避免删除手环文件导致回连手机后丢失明细）。"""
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     metas = await _collect_lists(band, log_fn)
     if not metas:
@@ -500,13 +500,8 @@ async def sync_health(band, days: int = 7, log_fn=log.info, max_files: int = 60)
             log.warning("  ✗ 等待活动文件超时 (%s)，跳过", label); continue
         if len(data) < 13:
             log.warning("  ✗ 文件无效 (%s bytes)，跳过", len(data))
-            try: await band._send_data(1, cmd_file_ack(fid), encrypted=True)
-            except Exception: pass
             continue
-        # CRC 错时 _receive_file 返回 b""；仍 ACK 防止卡住
         if not data:
-            try: await band._send_data(1, cmd_file_ack(fid), encrypted=True)
-            except Exception: pass
             continue
         # 校验文件头 fileId 一致
         if data[:7] != fid:
@@ -532,11 +527,12 @@ async def sync_health(band, days: int = 7, log_fn=log.info, max_files: int = 60)
                     h = _aggregate_hourly(e["samples"]); hourly.update(h); parsed_ok = True
         except Exception as ex:
             log.warning("  ! 解析失败 %s: %s: %s", label, type(ex).__name__, ex)
-        # ACK（移出手环上的已同步文件）
-        try:
-            await band._send_data(1, cmd_file_ack(fid), encrypted=True)
-        except Exception as ex:
-            log.warning("  ! ACK 发送失败: %s", type(ex).__name__)
+        # 默认只读不发 ACK：保留手环内的活动与睡眠文件，确保断开 PC 回连手机后全部步数与明细完整同步到小米运动健康
+        if ack_files:
+            try:
+                await band._send_data(1, cmd_file_ack(fid), encrypted=True)
+            except Exception as ex:
+                log.warning("  ! ACK 发送失败: %s", type(ex).__name__)
         if parsed_ok:
             if m["subtype"] in SLEEP_SUBTYPES:
                 e = sleep_list[-1]
