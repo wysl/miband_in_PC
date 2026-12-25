@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
@@ -23,6 +23,7 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::Threading::CreateMutexW;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -152,6 +153,41 @@ fn wait_ready(port: u16, child: &mut Child, timeout: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(150));
     }
     false
+}
+
+/// 单实例互斥锁：返回 Some(handle) 表示当前是首个实例；返回 None 表示已有实例在运行。
+fn acquire_single_instance_mutex() -> Option<isize> {
+    let name: Vec<u16> = "Local\\MiBandPC_SingleInstance_v1\0".encode_utf16().collect();
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h.is_null() {
+            return Some(0);
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return None;
+        }
+        Some(h as isize)
+    }
+}
+
+/// 通知已在运行的实例把主窗口唤起到前台。
+fn notify_existing_instance(dir: &Path) {
+    let port_file = dir.join("state").join("ctl_port.txt");
+    let Ok(raw) = fs::read_to_string(port_file) else {
+        return;
+    };
+    let Ok(port) = raw.trim().parse::<u16>() else {
+        return;
+    };
+    let Ok(addr) = format!("127.0.0.1:{}", port).parse::<SocketAddr>() else {
+        return;
+    };
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+        let _ = stream.write_all(b"POST /window/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.flush();
+    }
 }
 
 /// 创建 Windows Job Object（KILL_ON_JOB_CLOSE），返回句柄数值。
@@ -364,6 +400,15 @@ fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, dir
                         let _ = w.hide();
                     }
                 });
+            } else if path == "/window/show" {
+                let h = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    if let Some(w) = h.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.unminimize();
+                        let _ = w.set_focus();
+                    }
+                });
             } else if path == "/overlay" {
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let enabled = v.get("enabled").and_then(|x| x.as_bool());
@@ -382,6 +427,12 @@ fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, dir
 }
 
 pub fn run() {
+    let dir_pre = data_dir();
+    let Some(_instance_mutex) = acquire_single_instance_mutex() else {
+        notify_existing_instance(&dir_pre);
+        return;
+    };
+
     let app = tauri::Builder::default()
         .setup(|app| {
             let dir = data_dir();
@@ -396,6 +447,10 @@ pub fn run() {
                 .as_ref()
                 .and_then(|l| l.local_addr().ok())
                 .map(|a| a.port());
+            if let Some(cp) = ctl_port {
+                let _ = fs::create_dir_all(dir.join("state"));
+                let _ = fs::write(dir.join("state").join("ctl_port.txt"), cp.to_string());
+            }
             let mut running: Option<(Child, Option<isize>)> = None;
             let mut failure_reason = String::new();
 

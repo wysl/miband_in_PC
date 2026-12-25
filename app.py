@@ -65,6 +65,7 @@ DEFAULT_SETTINGS = {
     "overlayAlwaysOnTop": True,
     "overlayClickThrough": False,
     "overlayTheme": "dark",  # moon | dark
+    "heroTheme": "gold",     # gold | spectrum
 }
 
 
@@ -271,6 +272,7 @@ class Service:
         settings = _read_settings()
         key_meta = _read_key_meta()
         addr = resolve_band_address()
+        cloud_meta = _read_cloud_meta()
         st = {
             "connected": False,
             "busy": False,
@@ -289,18 +291,18 @@ class Service:
             "realtime": {"steps": 0, "calories": 0, "standingHours": 0, "heartRate": None, "hrTime": ""},
             "hrHistory": [],
             "lastSync": "--:--",
-            "source": "cache",
+            "source": "cloud" if cloud_meta.get("loggedIn") else "cache",
             "timeSynced": False,
             "settings": settings,
             "tauriDesktop": bool(os.environ.get("MIBAND_TAURI_CTL")),
-            "appVersion": os.environ.get("MIBAND_APP_VERSION", "0.1.9"),
+            "appVersion": os.environ.get("MIBAND_APP_VERSION", "0.1.10"),
             "config": {
                 "address": addr,
                 "hasKey": key_meta["hasKey"],
                 "keyPreview": key_meta["keyPreview"],
                 "hasPhoneId": key_meta["hasPhoneId"],
             },
-            "cloud": _read_cloud_meta(),
+            "cloud": cloud_meta,
             "log": [],
         }
         # 从上一次真实运行保存的缓存中恢复设备信息与实时测量值
@@ -323,12 +325,15 @@ class Service:
                             st["device"]["batteryState"] = info_batt["state"]
                     if data.get("lastSync"):
                         st["lastSync"] = str(data["lastSync"])
+                    today_str = time.strftime("%Y-%m-%d")
+                    saved_date = str(data.get("date") or str(data.get("savedAt") or "")[:10])
+                    same_day = (saved_date == today_str)
                     rt = data.get("realtime")
-                    if isinstance(rt, dict):
+                    if same_day and isinstance(rt, dict):
                         for k in ("steps", "calories", "standingHours", "heartRate", "hrTime", "restingHr"):
                             if rt.get(k) is not None:
                                 st["realtime"][k] = rt[k]
-                    elif isinstance(rt, list):
+                    elif same_day and isinstance(rt, list):
                         last = {}
                         hist = []
                         for s in rt:
@@ -344,7 +349,7 @@ class Service:
                         st["realtime"].update(last)
                         if hist:
                             st["hrHistory"] = hist[-60:]
-                    if data.get("hrHistory"):
+                    if same_day and data.get("hrHistory"):
                         st["hrHistory"] = _normalize_hr_history(data["hrHistory"])
         except Exception:
             pass
@@ -378,6 +383,7 @@ class Service:
                     "realtime": dict(self.state["realtime"]),
                     "hrHistory": list(self.state.get("hrHistory") or [])[-60:],
                     "lastSync": self.state.get("lastSync"),
+                    "date": time.strftime("%Y-%m-%d"),
                     "savedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                 }
             (STATE / "last_info.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -504,6 +510,8 @@ class Service:
             cur["overlayClickThrough"] = bool(data["overlayClickThrough"])
         if "overlayTheme" in data and data["overlayTheme"] in ("moon", "dark"):
             cur["overlayTheme"] = data["overlayTheme"]
+        if "heroTheme" in data and data["heroTheme"] in ("gold", "spectrum"):
+            cur["heroTheme"] = data["heroTheme"]
         _write_settings(cur)
         self.patch(settings=cur)
         self.add_log(
@@ -842,7 +850,7 @@ class Service:
             await sess.close()
         except Exception:
             pass
-        self.patch(connected=False, streaming=False, busy=False, busyLabel="", source="cache")
+        self.patch(connected=False, streaming=False, busy=False, busyLabel="", source="cloud" if _find_token_path() is not None else "cache")
         self._persist_cache(force=True)
         self.add_log("手环蓝牙连接已断开", "warn")
         if not self._manual_disconnect and self.state.get("settings", {}).get("autoReconnect"):
@@ -1408,7 +1416,7 @@ class Service:
         if sess is not None:
             await self._stop_stream(send_stop=True)
         self.session = None
-        self.patch(busy=False, busyLabel="", connected=False, streaming=False, source="cache")
+        self.patch(busy=False, busyLabel="", connected=False, streaming=False, source="cloud" if _find_token_path() is not None else "cache")
         self._persist_cache(force=True)
         if sess is not None:
             try:

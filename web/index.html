@@ -25,12 +25,32 @@
     <section class="view active" id="view-home" data-view="home">
       <div class="hello hello-home">
         <div class="hello-left">
-          <h1 id="greeting">下午好</h1>
+          <div class="greet-wrap" id="greetWrap">
+            <button class="greet-btn" id="greetBtn" type="button" aria-haspopup="true" aria-expanded="false" title="点击切换活动卡片主题">
+              <h1 id="greeting">下午好</h1>
+              <svg class="greet-caret" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1.5 2 6 6.5 10.5 2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="theme-menu" id="themeMenu" hidden>
+              <div class="theme-menu-title">活动卡片主题</div>
+              <button class="theme-opt active" data-hero-theme="gold" type="button">
+                <span class="to-swatch to-gold" aria-hidden="true"></span>
+                <span class="to-text"><b>暖金</b><small>经典琥珀金橙光晕</small></span>
+                <span class="to-check" aria-hidden="true">✓</span>
+              </button>
+              <button class="theme-opt" data-hero-theme="spectrum" type="button">
+                <span class="to-swatch to-spec" aria-hidden="true"></span>
+                <span class="to-text"><b>色环</b><small>三圈青→蓝→紫→红光谱</small></span>
+                <span class="to-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+          </div>
           <p id="dateLine">12月25日 · 星期五</p>
         </div>
         <div class="status-wrap" id="statusWrap">
           <button class="status-pill" id="statusPill" data-state="cache" type="button" aria-haspopup="true" aria-expanded="false" title="连接操作">
-            <span class="dot"></span><span id="statusText">缓存数据</span>
+            <span class="dot"></span>
+            <svg class="status-cloud-ico" viewBox="0 0 20 16" fill="none" aria-hidden="true"><path d="M5.5 13.5h9.2a3.3 3.3 0 0 0 .5-6.56A4.8 4.8 0 0 0 5.9 5.6a3.8 3.8 0 0 0-.4 7.9Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="statusText">缓存数据</span>
             <svg class="status-caret" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1.5 2 6 6.5 10.5 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div class="status-menu" id="statusMenu" data-mode="offline" hidden>
