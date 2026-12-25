@@ -24,12 +24,12 @@
 ## 核心特性
 
 - **蓝牙经典 SPP 直连与自动鉴权**：基于 WinRT RFCOMM，完整实现 V1 版本探测 → V2 帧协议 → `AUTH_VERIFY / AUTH_CONFIRM`（AES-CCM / AES-CTR / HKDF），默认 `auto` 自动适配 `nonce` 与 `device_id` 鉴权变体。
-- **持续实时统计流与游戏心率浮窗（SSE 推送）**：连接成功后自动开启实时流，持续推送心率、步数与活动热量；支持 **5% 透明底可拖拽桌面心率浮窗**（可选总在最前、月白色/黑底色切换，适合打游戏时实时监控心率）、自定义每日步数目标、高心率系统通知提醒、断连即时感知与每 15 分钟自动刷新电量。
+- **持续实时统计流、离线云端自动同步与游戏心率浮窗**：蓝牙连 PC 时优先走手环秒级实时流；手环连手机（PC 未连接）且已登录小米账号时，自动切入 **「云端」模式每 3 分钟轻量刷新** 今日心率/血氧/步数/热量与心率曲线；支持 **5% 透明底桌面心率浮窗**（置顶、鼠标穿透防误触、月白/黑底切换、心率区间变色）。
 - **首页 + 趋势页全维度健康看板**：
-  - **首页**：今日步数圆环、实时心率曲线、**血氧 SpO2 与睡眠并排双卡**。
+  - **首页**：中宋衬线问候语（点击可切换 **暖金** / **三圈青→蓝→紫→红光谱色环** 双主题与动态光晕）、实时心率曲线、**血氧 SpO2（均值+当前值）与睡眠并排双卡**。
   - **趋势页**：本周 vs 上周小结、**步数 / 日消耗卡路里 / 静息心率与日区间 / 血氧 / 中高强度与心率区间**（均支持 `7天 / 30天` 切换，30 天模式精简仅标极值）、**近 7 天睡眠堆叠柱状图**、**近 24 小时步数与心率分布**、**近 60 天体重变化**，以及 **CSV（Excel 兼容）/ JSON 一键导出**。
-- **实用设备工具**：查找手环（震动提醒）、连接后自动对时、可选断线自动重连（仅直接重连，绝不误删配对）、内置 **蓝牙扫描与图形化设备配置**。
-- **轻量桌面体验**：支持 **Tauri 2 原生窗口（WebView2 + 系统托盘常驻）**，也可直接用 Python 源码 + Edge `--app` 模式运行。
+- **实用设备工具**：查找手环（震动提醒）、连接后自动对时、可选断线自动重连（仅直接重连，绝不误删配对）、高心率与低电量系统提醒、内置 **蓝牙扫描与图形化设备配置**。
+- **轻量无边框桌面体验 & AI Agent MCP**：**Tauri 2 无边框原生窗口**（保留 Win11 圆角阴影、35% 磨砂纯图标底栏、系统托盘常驻、开机自启与 **Windows 单实例防多开唤起**）；仓库内置零依赖 **MCP Server**（`mcp/miband_mcp.py`），可供 AI Agent 直接读取健康数据与控制手环。
 
 ---
 
@@ -146,6 +146,25 @@ python classic_pair.py --unpair    # 仅解除 Windows 经典蓝牙配对
 
 ---
 
+## AI Agent / MCP 接入
+
+仓库内置零第三方依赖的 **Model Context Protocol (MCP)** 服务端（[mcp/miband_mcp.py](mcp/miband_mcp.py)），支持 Antigravity、Cursor、Claude Desktop、Gemini CLI、DSH 等任意 stdio MCP 客户端直接读取实时心率/血氧/睡眠/30 天趋势，并控制手环与桌面心率浮窗：
+
+```json
+{
+  "mcpServers": {
+    "miband-pc": {
+      "command": "python",
+      "args": ["<仓库路径>/mcp/miband_mcp.py"]
+    }
+  }
+}
+```
+
+> 默认自动发现正在运行的 Tauri 桌面端本地端口（桌面端未运行时自动回退读取本地健康缓存）；完整工具列表与环境变量说明见 [mcp/README.md](mcp/README.md)。
+
+---
+
 ## 项目结构
 
 ```text
@@ -154,10 +173,11 @@ miband_in_PC/
 ├── spp_band.py             # 经典蓝牙 SPP 客户端（V1 探测 → V2 会话 → 鉴权/控制）
 ├── band.py                 # Protobuf 编解码、HKDF/AES-CCM/AES-CTR 加密、BLE V2 协议核心
 ├── classic_pair.py         # WinRT 经典蓝牙配对 / 解配工具
-├── health.py               # 手环活动文件拉取解析 + 小米云端 30 天历史数据同步
+├── health.py               # 手环活动文件拉取解析 + 小米云端 30 天历史/今日轻量同步
 ├── sidecar_entry.py        # PyInstaller 打包入口（预导入 WinRT 依赖）
+├── mcp/                    # 零依赖 Agent MCP 服务端（stdio JSON-RPC 2.0）与接入文档
 ├── web/                    # 原生 HTML/CSS/JS 前端（零外部依赖）
-├── src-tauri/              # Tauri 2 (Rust) 桌面外壳：sidecar 托管、WebView2 窗口、系统托盘
+├── src-tauri/              # Tauri 2 (Rust) 无边框桌面外壳：单实例锁、sidecar 托管、浮窗、系统托盘
 ├── scripts/build_sidecar.py# PyInstaller 构建 miband-core.exe 脚本
 └── start-ui.bat            # Windows 一键启动脚本
 ```
