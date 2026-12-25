@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Determine release version
         shell: pwsh
@@ -114,19 +116,48 @@ jobs:
 
           Get-ChildItem $out | Format-Table Name, Length -AutoSize
 
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          $ver = $env:VERSION
+          $prevTag = (git tag --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1)
+          $tagMsg = (git tag -l --format='%(contents)' $tag | Out-String).Trim()
+          if ($prevTag) {
+            $commits = (git log --no-merges --pretty=format:"- %s (%h)" "${prevTag}..HEAD" | Out-String).Trim()
+          } else {
+            $commits = (git log --no-merges -n 10 --pretty=format:"- %s (%h)" HEAD | Out-String).Trim()
+          }
+
+          $notes = @()
+          $notes += "### 更新与修复内容"
+          if ($tagMsg -and ($tagMsg -match "`n" -or $tagMsg.Length -gt 12)) {
+            $notes += ""
+            $notes += $tagMsg
+          }
+          if ($commits) {
+            $notes += ""
+            $notes += "#### 提交记录"
+            $notes += $commits
+          }
+          $notes += ""
+          $notes += "### 下载说明（Windows x64）"
+          $notes += "- **``MiBand-PC_${ver}_x64-setup.exe``**：安装版（推荐，当前用户安装无需管理员权限）"
+          $notes += "- **``MiBand-PC_${ver}_x64-portable.zip``**：绿色便携版（解压运行 ``miband-pc.exe``）"
+          $notes += "- **``SHA256SUMS.txt``**：文件完整性校验值"
+          $notes += ""
+          $notes += "> 首次打开后，可在「设备 → 小米账号与云端同步」扫码登录（自动获取密钥与 30 天历史），或在「设备配置与蓝牙扫描」手动配置。"
+
+          ($notes -join "`n") | Out-File -FilePath "release_assets\RELEASE_NOTES.md" -Encoding utf8
+          Get-Content "release_assets\RELEASE_NOTES.md"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "${{ env.RELEASE_TAG }}"
-          generate_release_notes: true
-          body: |
-            ### 下载说明（Windows x64）
-            - **`MiBand-PC_${{ env.VERSION }}_x64-setup.exe`**：安装版（推荐，当前用户安装无需管理员权限）
-            - **`MiBand-PC_${{ env.VERSION }}_x64-portable.zip`**：绿色便携版（解压运行 `miband-pc.exe`）
-            - **`SHA256SUMS.txt`**：文件完整性校验值
-
-            > 首次打开后，在「设备 → 设备配置与蓝牙扫描」中扫描填入 MAC 地址并配置你的 Auth Key 即可使用。
+          generate_release_notes: false
+          body_path: release_assets/RELEASE_NOTES.md
           files: |
             release_assets/MiBand-PC_*_x64-setup.exe
             release_assets/MiBand-PC_*_x64-portable.zip
