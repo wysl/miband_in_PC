@@ -16,9 +16,26 @@
         <h1 id="greeting">下午好</h1>
         <div class="hello-meta">
           <p id="dateLine">12月25日 · 星期五</p>
-          <button class="status-pill" id="statusPill" data-state="cache" type="button" title="连接状态">
-            <span class="dot"></span><span id="statusText">缓存数据</span>
-          </button>
+          <div class="status-wrap" id="statusWrap">
+            <button class="status-pill" id="statusPill" data-state="cache" type="button" aria-haspopup="true" aria-expanded="false" title="连接操作">
+              <span class="dot"></span><span id="statusText">缓存数据</span>
+              <svg class="status-caret" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1.5 2 6 6.5 10.5 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="status-menu" id="statusMenu" hidden>
+              <button class="status-item danger" id="stDisconnect" type="button" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6.5 6.8a8 8 0 1 0 11 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                断开连接
+              </button>
+              <button class="status-item" id="stConnect" type="button">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                开始连接
+              </button>
+              <button class="status-item" id="stPair" type="button">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/></svg>
+                新连接 / 重新匹配
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -100,9 +117,7 @@
           <div class="sleep-legend" id="sleepLegend"></div>
         </div>
       </section>
-      <div class="actions">
-        <button class="btn primary" id="btnConnect" type="button">连接手环</button>
-        <button class="btn soft" id="btnPair" type="button">新连接 / 重新匹配</button>
+      <div class="actions" id="homeActions">
         <button class="btn ghost" id="btnHr" type="button" disabled>开启实时流</button>
         <button class="btn ghost" id="btnTime" type="button" disabled>同步时间</button>
       </div>

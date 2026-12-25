@@ -21,6 +21,7 @@
   let logPinnedBottom = true;
   let toastTimer = 0;
   let pollTimer = 0;
+  let statusMenuOpen = false;
   let lastSparkKey = "";
   let lastHrSeen = null;
   let lastHrChangeAt = null;
@@ -197,6 +198,11 @@
     const pstate = busy ? "busy" : connected ? "live" : "cache";
     pill.dataset.state = pstate;
     $("statusText").textContent = busy ? (s.busyLabel || "处理中…") : connected ? "已连接" : "缓存数据";
+    const stDisc = $("stDisconnect"), stConn = $("stConnect"), stPairM = $("stPair");
+    if (stDisc) stDisc.hidden = !connected;
+    if (stConn) stConn.hidden = connected;
+    if (stPairM) stPairM.hidden = connected;
+    if (busy && statusMenuOpen) setStatusMenu(false);
 
     // home numbers
     const steps = Number(rt.steps || 0);
@@ -242,14 +248,9 @@
       b.classList.toggle("is-live", connected);
       if (!connected) b.disabled = busy;
     }
-    // 首页：未连接时显示「新连接 / 重新匹配」，隐藏不能用的实时流/同步时间；连接后反过来
-    const pairBusy = busy && !connected && /配对|匹配|删除|建立连接|检查蓝牙/.test(s.busyLabel || "");
-    const pairBtn = $("btnPair");
-    if (pairBtn) {
-      pairBtn.style.display = connected ? "none" : "";
-      pairBtn.textContent = pairBusy ? "匹配中…" : "新连接 / 重新匹配";
-      pairBtn.disabled = busy;
-    }
+    // 首页底部只保留实时流/同步时间；连接相关操作已移到右上角状态下拉菜单
+    const homeActions = $("homeActions");
+    if (homeActions) homeActions.style.display = connected ? "" : "none";
     for (const id of ["btnHr", "btnTime"]) { const b = $(id); if (b) b.style.display = connected ? "" : "none"; }
     const hrLabel = hrBusy ? "处理中…" : streaming ? "停止实时流" : "开启实时流";
     for (const id of ["btnHr", "btnHr2"]) { const b = $(id); if (!b) continue; b.textContent = hrLabel; b.disabled = !connected || busy; }
@@ -347,6 +348,45 @@
     }
   }
 
+  function setStatusMenu(open) {
+    statusMenuOpen = !!open;
+    const menu = $("statusMenu"), wrap = $("statusWrap"), pill = $("statusPill");
+    if (menu) menu.hidden = !statusMenuOpen;
+    if (wrap) wrap.classList.toggle("open", statusMenuOpen);
+    if (pill) pill.setAttribute("aria-expanded", statusMenuOpen ? "true" : "false");
+  }
+
+  function bindStatusMenu() {
+    const pill = $("statusPill"), wrap = $("statusWrap"), menu = $("statusMenu");
+    if (!pill || !wrap || !menu) return;
+    pill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); setStatusMenu(false); return; }
+      setStatusMenu(!statusMenuOpen);
+    });
+    menu.addEventListener("click", (e) => e.stopPropagation());
+    const stDisc = $("stDisconnect");
+    if (stDisc) stDisc.addEventListener("click", () => {
+      setStatusMenu(false);
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+      toast("正在断开连接…", 1800); post("/api/disconnect");
+    });
+    const stConn = $("stConnect");
+    if (stConn) stConn.addEventListener("click", () => {
+      setStatusMenu(false);
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+      toast("开始连接：直接重连已配对的手环（不会删除配对）", 3600); post("/api/connect");
+    });
+    const stPair = $("stPair");
+    if (stPair) stPair.addEventListener("click", () => {
+      setStatusMenu(false);
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+      toast("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 连接（手环屏幕点“允许”）", 4000); post("/api/repair");
+    });
+    document.addEventListener("click", (e) => { if (statusMenuOpen && !wrap.contains(e.target)) setStatusMenu(false); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && statusMenuOpen) setStatusMenu(false); });
+  }
+
   function switchTab(name) {
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === name));
@@ -369,6 +409,7 @@
   render(FALLBACK_STATE);
   bindActions();
   bindTabs();
+  bindStatusMenu();
 
   const isFile = location.protocol === "file:";
   if (!isFile) {
