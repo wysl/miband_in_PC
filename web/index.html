@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>手环 · 今天</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app" id="app">
+  <main>
+    <!-- ═════════════ HOME ═════════════ -->
+    <section class="view active" id="view-home" data-view="home">
+      <div class="hello">
+        <h1 id="greeting">下午好</h1>
+        <div class="hello-meta">
+          <p id="dateLine">12月25日 · 星期五</p>
+          <button class="status-pill" id="statusPill" data-state="cache" type="button" title="连接状态">
+            <span class="dot"></span><span id="statusText">缓存数据</span>
+          </button>
+        </div>
+      </div>
+
+      <article class="hero">
+        <div class="hero-head">
+          <span class="hero-title"><i></i> 今日活动</span>
+          <span class="hero-sync" id="heroSync">缓存 · --:--</span>
+        </div>
+        <div class="hero-main">
+          <div class="ring" id="stepsRing" style="--p:0">
+            <div class="ring-clear"></div>
+            <div class="ring-in">
+              <span class="ring-num" id="stepsNum">0</span>
+              <span class="ring-unit">步</span>
+            </div>
+          </div>
+          <div class="hero-side">
+            <div class="hero-kicker">DAILY STEPS</div>
+            <div class="hero-goal">目标 <b>8,000</b> 步</div>
+            <div class="hero-left" id="stepsLeft">还差 8,000 步</div>
+            <div class="hero-bar"><i id="heroBar" style="width:0%"></i></div>
+          </div>
+        </div>
+        <div class="hero-foot">
+          <div class="hf-item">
+            <span class="hf-val"><b id="caloriesNum">0</b><small>千卡</small></span>
+            <span class="hf-lab">活动消耗</span>
+          </div>
+          <div class="hf-sep"></div>
+          <div class="hf-item">
+            <span class="hf-val"><b id="batteryNum">0</b><small>%</small></span>
+            <span class="hf-lab">手环电量</span>
+          </div>
+          <div class="hf-sep"></div>
+          <div class="hf-item">
+            <span class="hf-val"><b id="standNum">0</b><small>小时</small></span>
+            <span class="hf-lab">站立</span>
+          </div>
+        </div>
+      </article>
+
+      <div class="bento">
+        <article class="card hr-card">
+          <div class="card-head">
+            <span class="chip chip-coral">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 20.2s-7.2-4.4-7.2-10.3A4.1 4.1 0 0 1 12 7.3a4.1 4.1 0 0 1 7.2 2.6c0 5.9-7.2 10.3-7.2 10.3Z" fill="currentColor"/></svg>
+              心率
+            </span>
+            <span class="mini" id="hrWhen">缓存</span>
+          </div>
+          <div class="hr-body">
+            <div class="metric">
+              <span class="metric-num" id="hrNum">--</span>
+              <span class="metric-unit">bpm</span>
+            </div>
+            <svg class="spark" id="hrSpark" viewBox="0 0 180 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="spark-area" id="hrArea" d=""></path>
+              <path class="spark-line" id="hrLine" d=""></path>
+            </svg>
+          </div>
+          <p class="card-note" id="hrNote">连接后测量实时心率</p>
+        </article>
+      </div>
+
+      <section class="card sleep-card" id="sleepCard" data-state="empty">
+        <div class="sleep-top">
+          <span class="sleep-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M19.5 14.6A8.2 8.2 0 0 1 9.4 4.5a8.2 8.2 0 1 0 10.1 10.1Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          </span>
+          <div class="sleep-title"><b>睡眠</b><span id="sleepSub">连接手环后可同步夜间数据</span></div>
+          <span class="tag" id="sleepTag">待同步</span>
+        </div>
+        <div class="sleep-body" id="sleepBody">
+          <div class="sleep-row">
+            <div class="sleep-total"><span id="sleepTotal">--</span><small>总睡眠</small></div>
+            <div class="sleep-times" id="sleepTimes">--:-- – --:--</div>
+          </div>
+          <div class="sleep-bar" id="sleepBar" aria-hidden="true"></div>
+          <div class="sleep-legend" id="sleepLegend"></div>
+        </div>
+      </section>
+      <div class="actions">
+        <button class="btn primary" id="btnConnect" type="button">连接手环</button>
+        <button class="btn ghost" id="btnHr" type="button" disabled>开启实时流</button>
+        <button class="btn ghost" id="btnTime" type="button" disabled>同步时间</button>
+      </div>
+    </section>
+
+    <!-- ═════════════ DEVICE ═════════════ -->
+    <section class="view" id="view-device" data-view="device">
+      <div class="hello">
+        <h1>设备</h1>
+        <p>小米手环 11 · 蓝牙经典 SPP</p>
+      </div>
+
+      <article class="card device-hero">
+        <div class="band big" aria-hidden="true">
+          <span class="strap"></span>
+          <span class="screen"><b id="bandTime">--:--</b><small>周五 25</small></span>
+        </div>
+        <h2>小米手环 11 <span>陶瓷版</span></h2>
+        <p class="device-addr">--:--:--:--:--:--</p>
+        <div class="device-state" id="deviceState" data-state="cache"><span class="dot"></span><span id="deviceStateText">未连接 · 显示缓存数据</span></div>
+      </article>
+
+      <article class="card spec-card">
+        <div class="spec-row"><span>设备名称</span><b id="specName">Xiaomi Smart Band 11</b></div>
+        <div class="spec-row"><span>型号</span><b id="specModel">—</b></div>
+        <div class="spec-row"><span>固件版本</span><b id="specFw">—</b></div>
+        <div class="spec-row"><span>序列号</span><b id="specSn" class="mono">—</b></div>
+        <div class="spec-row"><span>电量</span><b id="specBatt">--</b></div>
+        <div class="spec-row"><span>最后同步</span><b id="specSync">--:--</b></div>
+      </article>
+
+      <div class="device-actions">
+        <button class="btn primary" id="btnConnect2" type="button">连接手环</button>
+        <button class="btn ghost" id="btnHr2" type="button" disabled>开启实时流</button>
+        <button class="btn ghost" id="btnTime2" type="button" disabled>同步时间</button>
+      </div>
+      <div class="actions health-row">
+        <button class="btn soft" id="btnHealth2" type="button" disabled>同步健康数据（睡眠 / 步数 / 心率）</button>
+      </div>
+      <button class="repair-link" id="btnRepair" type="button">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3M19.5 12a7.5 7.5 0 0 1-12.8 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.6v3.2h-3.2M6.4 20.4v-3.2h3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        强制重新配对（删设备 → 重新配对）
+      </button>
+
+      <article class="card tip-card">
+        <h3>连接说明</h3>
+        <p>连接时自动判断三种状态：① 蓝牙设备里<strong>已有且已配对</strong> → <strong>直接连接</strong>；② <strong>不存在或未配对</strong> → 走<strong>配对</strong>；③ 已配对但<strong>直连失败</strong> → 自动<strong>删除设备后重连配对</strong>。</p>
+        <p>需要手环进入<strong>配对 / 可连接模式</strong>并关闭手机蓝牙；配对时在<strong>手环屏幕</strong>上点“允许”，PC 上不用操作。</p>
+        <p>连接成功后自动开启<strong>实时统计流</strong>：心率、步数、活动热量会持续更新；睡眠等历史数据仍需点「同步健康数据」。</p>
+        <p class="muted">上面的按钮可跳过判断，直接强制删除设备并重新配对。</p>
+      </article>
+    </section>
+
+    <!-- ═════════════ LOG ═════════════ -->
+    <section class="view" id="view-log" data-view="log">
+      <div class="hello">
+        <h1>运行日志</h1>
+        <p>本地实时记录 · 仅保存在这台电脑</p>
+      </div>
+      <article class="card log-card">
+        <div class="log-head">
+          <span class="chip chip-sand">PROTOCOL</span>
+          <button class="link-btn" id="btnLogBottom" type="button">回到最新 ↓</button>
+        </div>
+        <div class="log-box" id="logBox" aria-live="polite"></div>
+      </article>
+    </section>
+  </main>
+
+  <!-- ───────────── tab bar ───────────── -->
+  <nav class="tabbar" aria-label="主导航">
+    <button class="tab active" data-tab="home" type="button">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><path d="M3 10.8 12 3.4l9 7.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.4 9.6V20h13.2V9.6" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M9.6 20v-5.6h4.8V20" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg></span>
+      <span>首页</span>
+    </button>
+    <button class="tab" data-tab="device" type="button">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><rect x="7" y="5.2" width="10" height="13.6" rx="4" stroke="currentColor" stroke-width="1.9"/><path d="M9.6 5V2.8h4.8V5M9.6 19v2.2h4.8V19" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+      <span>设备</span>
+    </button>
+    <button class="tab" data-tab="log" type="button">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><rect x="4.5" y="3.5" width="15" height="17" rx="3" stroke="currentColor" stroke-width="1.9"/><path d="M8.3 8.6h7.4M8.3 12.4h7.4M8.3 16.2h4.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+      <span>日志</span>
+    </button>
+  </nav>
+
+  <div class="toast" id="toast" role="status"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

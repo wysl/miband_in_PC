@@ -1,0 +1,21 @@
+# 本地运行数据：登录态、手环密钥、健康数据、日志、原始活动文件
+state/
+token*.json
+band_key.json
+owner_token.json
+health.json
+*.log
+activity_raw/
+
+# 浏览器应用窗口配置
+.edge-app-profile/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 凭证
+cert/
+.env
