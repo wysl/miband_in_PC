@@ -17,6 +17,9 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -113,8 +116,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "MiBand PC ${{ env.RELEASE_TAG }}"
+          name: "${{ env.RELEASE_TAG }}"
           generate_release_notes: true
+          body: |
+            ### 下载说明（Windows x64）
+            - **`MiBand-PC_${{ env.VERSION }}_x64-setup.exe`**：安装版（推荐，当前用户安装无需管理员权限）
+            - **`MiBand-PC_${{ env.VERSION }}_x64-portable.zip`**：绿色便携版（解压运行 `miband-pc.exe`）
+            - **`SHA256SUMS.txt`**：文件完整性校验值
+
+            > 首次打开后，在「设备 → 设备配置与蓝牙扫描」中扫描填入 MAC 地址并配置你的 Auth Key 即可使用。
           files: |
             release_assets/MiBand-PC_*_x64-setup.exe
             release_assets/MiBand-PC_*_x64-portable.zip
