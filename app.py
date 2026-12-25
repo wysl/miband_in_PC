@@ -48,7 +48,7 @@ if str(SOURCE_ROOT) not in sys.path:
 from band import DEFAULT_ADDR  # noqa: E402
 import spp_band  # noqa: E402
 import health as health_mod  # noqa: E402
-from spp_band import cmd_realtime, parse_realtime, open_session  # noqa: E402
+from spp_band import cmd_realtime, parse_realtime, open_session, open_ble_session  # noqa: E402
 
 BAND_LOGGER = logging.getLogger("band")
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:\-]?){5}[0-9A-Fa-f]{2}$")
@@ -58,6 +58,7 @@ DEFAULT_SETTINGS = {
     "autoSyncTime": True,
     "autoReconnect": False,
     "hrAlertMax": 0,
+    "transport": "spp",  # spp | ble | auto
 }
 
 
@@ -107,6 +108,8 @@ def _read_settings() -> dict:
         out["hrAlertMax"] = 0
     out["autoSyncTime"] = bool(out["autoSyncTime"])
     out["autoReconnect"] = bool(out["autoReconnect"])
+    if out.get("transport") not in ("spp", "ble", "auto"):
+        out["transport"] = "spp"
     return out
 
 
@@ -430,10 +433,13 @@ class Service:
             cur["autoReconnect"] = bool(data["autoReconnect"])
         if "hrAlertMax" in data:
             cur["hrAlertMax"] = max(0, min(220, int(data["hrAlertMax"])))
+        if "transport" in data and data["transport"] in ("spp", "ble", "auto"):
+            cur["transport"] = data["transport"]
         _write_settings(cur)
         self.patch(settings=cur)
         self.add_log(
-            f"已保存设置：步数目标 {cur['stepGoal']}，自动对时={'开' if cur['autoSyncTime'] else '关'}，"
+            f"已保存设置：步数目标 {cur['stepGoal']}，通道={cur['transport'].upper()}，"
+            f"自动对时={'开' if cur['autoSyncTime'] else '关'}，"
             f"断线自动重连={'开' if cur['autoReconnect'] else '关'}，"
             f"高心率提醒={cur['hrAlertMax'] or '关'}",
             "ok",
@@ -833,10 +839,16 @@ class Service:
             addr, "auto", attempts=2, auto_repair=False, connect_timeout=8.0, on_disconnect=self._on_band_disconnect
         )
 
+    async def _ble_connect(self, addr: str, pair: bool = False, label: str = "正在通过 BLE V2 连接手环…"):
+        self.patch(busyLabel=label)
+        return await open_ble_session(
+            addr, "auto", attempts=2, pair=pair, connect_timeout=18.0, on_disconnect=self._on_band_disconnect
+        )
+
     async def _connect(self, repair: bool = False):
-        """两个独立入口：
-        - repair=False（开始连接）：只做已配对设备的直接重连；不会配对，也不会删除/修改配对；
-        - repair=True（新连接 / 重新匹配）：删除旧配对（如有）→ 重新配对（手环屏幕确认）→ 连接。
+        """两个独立入口（支持 SPP V2 / BLE V2 / 自动选择）：
+        - repair=False（开始连接）：只做直接重连；不会删除/修改经典配对；
+        - repair=True（新连接 / 重新匹配）：SPP 模式下先删除旧配对再重新配对；BLE V2 模式下发起 BLE 绑定并连接。
         """
         with self.lock:
             if self.session is not None:
@@ -864,12 +876,25 @@ class Service:
         addr = resolve_band_address()
         if not addr:
             self.patch(busy=False, busyLabel="", source="cache")
-            self.add_log("尚未配置手环 MAC 地址，请先在「设备 → 配置向导」中扫描或填写蓝牙地址", "err")
+            self.add_log("尚未配置手环 MAC 地址，请先在「设备 → 设备配置与蓝牙扫描」中扫描或填写蓝牙地址", "err")
             return
 
+        transport = (self.state.get("settings") or {}).get("transport", "spp")
         from classic_pair import is_classic_paired, unpair_classic
         try:
+            if transport == "ble":
+                self.add_log(f"BLE V2 通道（手环 9 Active 等）：{'发起 BLE 配对并连接' if repair else '直接连接'} {addr}")
+                sess = await self._ble_connect(addr, pair=repair, label="正在通过 BLE V2 配对并连接…" if repair else "正在通过 BLE V2 连接手环…")
+                await self._after_connect(sess)
+                return
+
             paired = bool(await is_classic_paired(addr))
+            if transport == "auto" and not paired and not repair:
+                self.add_log("自动通道：未检测到经典蓝牙配对，尝试 BLE V2 直连（手环 9 Active 等）…")
+                sess = await self._ble_connect(addr, pair=False)
+                await self._after_connect(sess)
+                return
+
             if repair:
                 self.add_log("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 建立连接")
                 if paired:
@@ -877,19 +902,31 @@ class Service:
                     await unpair_classic(addr, quiet=True)
                     await asyncio.sleep(0.5)
                     self.add_log("旧配对已删除", "warn")
-                await self._do_pair(
-                    addr,
-                    "正在配对（手环屏幕点允许）…",
-                    "新连接 / 重新匹配：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”",
-                )
-                sess = await self._direct_connect(addr, "配对完成，正在建立连接…")
+                try:
+                    await self._do_pair(
+                        addr,
+                        "正在配对（手环屏幕点允许）…",
+                        "新连接 / 重新匹配：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”",
+                    )
+                    sess = await self._direct_connect(addr, "配对完成，正在建立连接…")
+                except Exception as spp_err:
+                    if transport != "auto":
+                        raise
+                    self.add_log(f"经典蓝牙配对/连接未成功（{type(spp_err).__name__}），自动回退 BLE V2…", "warn")
+                    sess = await self._ble_connect(addr, pair=True, label="正在回退 BLE V2 配对并连接…")
             else:
                 if not paired:
                     self.patch(busy=False, busyLabel="", source="cache")
-                    self.add_log("尚未与手环配对，不能直接重连；请点击「新连接 / 重新匹配」完成首次配对", "warn")
+                    self.add_log("尚未与手环配对，不能直接重连；请点击「新连接 / 重新匹配」完成首次配对（若为手环 9 Active，请在设备页将连接通道切换为 BLE V2）", "warn")
                     return
                 self.add_log("已配对：只尝试直接重连，不会删除或修改配对")
-                sess = await self._direct_connect(addr, "已配对，正在直接重连…")
+                try:
+                    sess = await self._direct_connect(addr, "已配对，正在直接重连…")
+                except Exception as spp_err:
+                    if transport != "auto":
+                        raise
+                    self.add_log(f"SPP 直连失败（{type(spp_err).__name__}），自动尝试 BLE V2…", "warn")
+                    sess = await self._ble_connect(addr, pair=False, label="正在回退 BLE V2 连接…")
             await self._after_connect(sess)
         except Exception as e:  # noqa: BLE001
             self.patch(busy=False, busyLabel="")

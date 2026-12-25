@@ -154,7 +154,7 @@ ACCOUNT_ERRORS = {0: "NO_ERROR", 1: "HAVE_BOUND", 2: "INFO_MISSING", 3: "INVALID
 
 # ------------------------------------------------------------------ band session
 class Band:
-    def __init__(self, client: BleakClient, auth_key: bytes, phone_id: str = "", companion: str = "auto"):
+    def __init__(self, client: BleakClient, auth_key: bytes, phone_id: str = "", companion: str = "auto", on_disconnect=None):
         self.client = client
         self.auth_key = auth_key; self.phone_id = phone_id.strip()
         self.companion = companion
@@ -166,6 +166,30 @@ class Band:
         self.write_lock = asyncio.Lock()
         self.dec_key = self.enc_key = self.dec_nonce = self.enc_nonce = b""
         self.encrypted = False
+        self._closed = False
+        self._on_disconnect = on_disconnect
+        self._disconnect_notified = False
+
+    def _notify_disconnect(self):
+        if self._disconnect_notified:
+            return
+        self._disconnect_notified = True
+        self._closed = True
+        cb = self._on_disconnect
+        if cb is not None:
+            try:
+                cb(self)
+            except Exception:
+                pass
+
+    async def close(self):
+        self._closed = True
+        if self.client is not None:
+            try:
+                if getattr(self.client, "is_connected", False):
+                    await self.client.disconnect()
+            except Exception:
+                pass
 
     # -------- low level
     async def start(self):

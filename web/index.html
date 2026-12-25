@@ -320,7 +320,7 @@
     <section class="view" id="view-device" data-view="device">
       <div class="hello">
         <h1>设备</h1>
-        <p>小米手环 9 / 10 / 11 · 经典蓝牙 SPP</p>
+        <p>小米手环 9 / 9 Active / 10 / 11 · SPP / BLE V2</p>
       </div>
 
       <article class="card device-hero">
@@ -381,6 +381,14 @@
       <!-- 偏好设置 -->
       <article class="card form-card">
         <h3>偏好设置</h3>
+        <div class="setting-row">
+          <div class="sr-text"><b>连接通道</b><small>手环 9/10/11 选 SPP；9 Active 选 BLE V2</small></div>
+          <select class="select-input" id="setTransport">
+            <option value="spp">经典蓝牙 SPP</option>
+            <option value="ble">BLE V2 (9 Active)</option>
+            <option value="auto">自动选择</option>
+          </select>
+        </div>
         <div class="setting-row">
           <div class="sr-text"><b>每日步数目标</b><small>首页圆环与趋势目标线</small></div>
           <input class="num-input" id="setStepGoal" type="number" min="1000" max="100000" step="500" value="8000">

@@ -313,6 +313,73 @@ async def open_session(addr_hex: str = DEFAULT_ADDR, variant: str = "auto", atte
     return Session(band, sock)
 
 
+async def open_ble_session(addr_hex: str = DEFAULT_ADDR, variant: str = "auto", attempts: int = 2,
+                           pair: bool = False, connect_timeout: float = 18.0, on_disconnect=None) -> Session:
+    """打开 BLE V2 (fe95 / 005e, 005f) 会话，用于小米手环 9 Active 等仅支持 BLE V2 的设备。"""
+    from bleak import BleakClient
+    rec = _auth_key_record()
+    if not rec or not rec.get("key"):
+        raise RuntimeError("no auth key in state/band_key.json")
+    log.info("BLE V2: using auth key for %r (%s), phone_id=%s",
+             rec.get("name"), rec.get("model"), "present" if rec.get("phone_id") else "absent")
+    addr_int = int(addr_hex.replace(":", "").replace("-", ""), 16)
+    holder: dict[str, Band | None] = {"band": None}
+
+    def _on_ble_disc(_client):
+        b = holder["band"]
+        if b is not None and not b._closed:
+            log.info("BLE V2 link disconnected by band")
+            b._notify_disconnect()
+
+    client = None
+    last_err = None
+    for i in range(max(1, attempts)):
+        try:
+            c = BleakClient(addr_hex, timeout=connect_timeout, disconnected_callback=_on_ble_disc)
+            try:
+                await c.connect()
+            except Exception:
+                # 已配对未广播时，直接把 BLE 地址传给 WinRT 后端跳过扫描
+                c = BleakClient(addr_hex, timeout=connect_timeout, disconnected_callback=_on_ble_disc)
+                try:
+                    c._backend._device_info = addr_int
+                except Exception:
+                    pass
+                await c.connect()
+            client = c
+            log.info("BLE V2 connected %s (attempt %s/%s, mtu=%s)", addr_hex, i + 1, attempts, getattr(c, "mtu_size", "?"))
+            break
+        except Exception as e:
+            last_err = e
+            log.warning("BLE V2 connect attempt %s/%s failed: %s %s", i + 1, attempts, type(e).__name__, str(e)[:100])
+            if i + 1 < attempts:
+                await asyncio.sleep(1.5)
+    if client is None:
+        raise last_err or OSError("BLE V2 connect failed")
+
+    if pair:
+        try:
+            log.info("BLE V2: requesting OS BLE pair (手环屏幕如弹出确认请点允许)…")
+            await asyncio.wait_for(client.pair(), 40.0)
+        except Exception as e:
+            log.warning("BLE V2 OS pair warning: %s %s", type(e).__name__, str(e)[:100])
+        if not client.is_connected:
+            await client.connect()
+
+    band = Band(client, bytes.fromhex(rec["key"]), rec.get("phone_id") or "", "auto", on_disconnect=on_disconnect)
+    holder["band"] = band
+    await band.start()
+    try:
+        await asyncio.wait_for(band.config_evt.wait(), 10.0)
+    except asyncio.TimeoutError:
+        log.warning("BLE V2: no session config reply within 10s; continuing anyway")
+    ok = await band.authenticate(variant)
+    if not ok:
+        await band.close()
+        raise RuntimeError("BLE_V2_AUTH_FAILED")
+    return Session(band, client)
+
+
 async def run_action(action: str = "info", variant: str = "nonce", seconds: float = 15.0, repair: bool = False, days: int = 7):
     sess = await open_session(DEFAULT_ADDR, variant, auto_repair=repair)
     try:

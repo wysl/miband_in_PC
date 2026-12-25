@@ -522,11 +522,12 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible { outli
 .sr-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sr-text b { font-size: 13px; font-weight: 600; }
 .sr-text small { font-size: 11px; color: var(--muted); }
-.num-input {
+.num-input, .select-input {
   width: 88px; padding: 6px 9px; border-radius: 10px;
   border: 1px solid var(--line); background: #faf7f2;
   font-size: 13px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums;
 }
+.select-input { width: auto; max-width: 146px; text-align: left; font-family: inherit; cursor: pointer; }
 .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .switch span {

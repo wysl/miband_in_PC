@@ -34,7 +34,7 @@
 | **小米手环 11** | Xiaomi Protobuf | 经典蓝牙 **SPP V2** | ✅ 已实测 | 主力验证机型 |
 | **小米手环 10 / 10 Pro** | Xiaomi Protobuf | 经典蓝牙 **SPP V2** | ✅ 理论直接兼容 | 与手环 11 复用同一套 SPP 协议 |
 | **小米手环 9 / 9 Pro** | Xiaomi Protobuf | 经典蓝牙 **SPP V2** | ✅ 高度兼容 | 默认 `variant="auto"` 自动兼容 `device_id` 鉴权 |
-| **小米手环 9 Active** | Xiaomi Protobuf | 仅 BLE V2 | ⚠️ 暂未接入入口 | `band.py` 已实现 BLE V2 协议核心，主界面当前走 SPP |
+| **小米手环 9 Active** | Xiaomi Protobuf | **BLE V2**（`fe95` / `005e, 005f`） | ✅ 已接入（BLE V2） | 在「设备 → 偏好设置 → 连接通道」选 `BLE V2` 或 `自动选择` |
 | **小米手环 8 / 8 Pro** | Xiaomi Protobuf | BLE V1 | ❌ 暂不支持 | 需补 BLE V1 分包层 |
 | **小米手环 7 及更早** | 华米（Zepp）协议 | 旧 GATT | ❌ 不支持 | 协议体系完全不同 |
 

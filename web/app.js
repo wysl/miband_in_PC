@@ -10,7 +10,7 @@
     device: { name: "Xiaomi Smart Band", model: "—", firmware: "—", serial: "—", address: "", battery: 0, batteryState: 0 },
     realtime: { steps: 0, calories: 0, standingHours: 0, heartRate: null, hrTime: "" },
     hrHistory: [],
-    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0 },
+    settings: { stepGoal: 8000, autoSyncTime: true, autoReconnect: false, hrAlertMax: 0, transport: "spp" },
     config: { address: "", hasKey: false, keyPreview: "", hasPhoneId: false },
     health: { sleep: null, sleepHistory: [], daily: {}, today: null, hourly: {} },
     log: [{ t: "预览模式：未连接本地服务", level: "warn" }],
@@ -923,6 +923,7 @@
     // hydrate settings & config inputs once so we don't clobber typing
     if (!settingsHydrated && s.settings) {
       settingsHydrated = true;
+      if ($("setTransport")) $("setTransport").value = sets.transport || "spp";
       $("setStepGoal").value = String(goal);
       $("setAutoSyncTime").checked = !!sets.autoSyncTime;
       $("setAutoReconnect").checked = !!sets.autoReconnect;
@@ -1043,6 +1044,7 @@
         try { await Notification.requestPermission(); } catch (_) {}
       }
       await post("/api/settings", "偏好设置已保存", {
+        transport: $("setTransport")?.value || "spp",
         stepGoal: Number($("setStepGoal").value || 8000),
         autoSyncTime: $("setAutoSyncTime").checked,
         autoReconnect: $("setAutoReconnect").checked,
