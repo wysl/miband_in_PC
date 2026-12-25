@@ -209,6 +209,7 @@ fn error_page_url(log_path: &Path) -> String {
 
 fn apply_overlay_window(
     app_handle: &tauri::AppHandle,
+    dir: &Path,
     sidecar_port: u16,
     enabled: Option<bool>,
     always_on_top: Option<bool>,
@@ -221,6 +222,7 @@ fn apply_overlay_window(
         if let Some(en) = enabled {
             if en {
                 let _ = win.show();
+                let _ = win.set_focus();
             } else {
                 let _ = win.hide();
             }
@@ -233,36 +235,94 @@ fn apply_overlay_window(
     let url_str = format!("http://127.0.0.1:{}/overlay.html", sidecar_port);
     let parsed: tauri::Url = match url_str.parse() {
         Ok(u) => u,
-        Err(_) => return,
+        Err(e) => {
+            append_log(dir, &format!("overlay bad url: {}", e));
+            return;
+        }
     };
-    let _ = WebviewWindowBuilder::new(app_handle, "overlay", WebviewUrl::External(parsed))
+    // 优先出现在主窗口左侧，方便用户第一时间看到
+    let (pos_x, pos_y) = app_handle
+        .get_webview_window("main")
+        .and_then(|m| {
+            let scale = m.scale_factor().unwrap_or(1.0);
+            m.outer_position().ok().map(|p| {
+                let x = (p.x as f64 / scale) - 224.0;
+                let y = (p.y as f64 / scale) + 24.0;
+                (if x > 20.0 { x } else { 120.0 }, if y > 20.0 { y } else { 120.0 })
+            })
+        })
+        .unwrap_or((120.0, 120.0));
+
+    match WebviewWindowBuilder::new(app_handle, "overlay", WebviewUrl::External(parsed))
         .title("心率浮窗")
         .inner_size(204.0, 78.0)
-        .position(48.0, 48.0)
+        .position(pos_x, pos_y)
         .transparent(true)
         .decorations(false)
         .shadow(false)
         .skip_taskbar(true)
         .resizable(false)
         .always_on_top(top)
-        .build();
+        .build()
+    {
+        Ok(_) => append_log(dir, &format!("overlay created at ({:.0}, {:.0}) aot={}", pos_x, pos_y, top)),
+        Err(e) => append_log(dir, &format!("overlay build error: {}", e)),
+    }
 }
 
-fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, sidecar_port: u16) {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut data: Vec<u8> = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: usize = 0;
+
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                data.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr_str = String::from_utf8_lossy(&data[..pos]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if data.len() >= he + content_len {
+                        break;
+                    }
+                }
+                if data.len() > 16384 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let he = header_end?;
+    let hdr_str = String::from_utf8_lossy(&data[..he]);
+    let first_line = hdr_str.lines().next().unwrap_or("");
+    let path = first_line.split_whitespace().nth(1).unwrap_or("").to_string();
+    let body_end = (he + content_len).min(data.len());
+    let body = String::from_utf8_lossy(&data[he..body_end]).trim().to_string();
+    Some((path, body))
+}
+
+fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, dir: PathBuf, sidecar_port: u16) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut buf = [0u8; 4096];
-            let n = match stream.read(&mut buf) {
-                Ok(n) if n > 0 => n,
-                _ => continue,
+            let Some((path, body)) = read_http_request(&mut stream) else {
+                continue;
             };
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
-            let path = first_line.split_whitespace().nth(1).unwrap_or("");
-            let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
-
             if path == "/overlay/drag" {
                 let h = app_handle.clone();
                 let _ = app_handle.run_on_main_thread(move || {
@@ -271,15 +331,17 @@ fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, sid
                     }
                 });
             } else if path == "/overlay" {
-                let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let enabled = v.get("enabled").and_then(|x| x.as_bool());
                 let always_on_top = v.get("alwaysOnTop").and_then(|x| x.as_bool());
                 let h = app_handle.clone();
+                let d = dir.clone();
                 let _ = app_handle.run_on_main_thread(move || {
-                    apply_overlay_window(&h, sidecar_port, enabled, always_on_top);
+                    apply_overlay_window(&h, &d, sidecar_port, enabled, always_on_top);
                 });
             }
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ = stream.flush();
         }
     });
 }
@@ -388,7 +450,7 @@ pub fn run() {
             let url = if let Some((child, job)) = running {
                 app.manage(SidecarState::new(child, job));
                 if let Some(listener) = ctl_listener {
-                    spawn_control_server(listener, app.handle().clone(), port);
+                    spawn_control_server(listener, app.handle().clone(), dir.clone(), port);
                 }
                 format!("http://127.0.0.1:{}/", port)
             } else {
@@ -433,7 +495,7 @@ pub fn run() {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if v.get("overlayEnabled").and_then(|x| x.as_bool()) == Some(true) {
                         let aot = v.get("overlayAlwaysOnTop").and_then(|x| x.as_bool()).unwrap_or(true);
-                        apply_overlay_window(app.handle(), port, Some(true), Some(aot));
+                        apply_overlay_window(app.handle(), &dir, port, Some(true), Some(aot));
                     }
                 }
             }
@@ -444,6 +506,7 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &overlay_item, &quit_item])?;
             let sidecar_port_for_tray = port;
+            let dir_for_tray = dir.clone();
             let mut tray_builder = TrayIconBuilder::new()
                 .tooltip("小米手环 PC 伴侣")
                 .menu(&menu)
@@ -465,7 +528,7 @@ pub fn run() {
                                 let _ = w.show();
                             }
                         } else {
-                            apply_overlay_window(app_handle, sidecar_port_for_tray, Some(true), Some(true));
+                            apply_overlay_window(app_handle, &dir_for_tray, sidecar_port_for_tray, Some(true), Some(true));
                         }
                     }
                     "quit" => {
