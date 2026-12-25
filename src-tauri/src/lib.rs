@@ -15,6 +15,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -318,6 +319,26 @@ pub fn run() {
                 .resizable(true)
                 .center()
                 .build()?;
+
+            // 将 Windows 11 原生标题栏染成与页面顶部一致的暖米白（#f8ece3 → BGR 0x00E3ECF8），消除断层
+            if let Ok(hwnd) = win.hwnd() {
+                let caption_bgr: u32 = 0x00E3ECF8;
+                let text_bgr: u32 = 0x00141619; // 深暖墨色 #191614
+                unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd.0 as _,
+                        DWMWA_CAPTION_COLOR as u32,
+                        &caption_bgr as *const u32 as *const _,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                    let _ = DwmSetWindowAttribute(
+                        hwnd.0 as _,
+                        DWMWA_TEXT_COLOR as u32,
+                        &text_bgr as *const u32 as *const _,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                }
+            }
 
             // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可显示或完全退出
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
