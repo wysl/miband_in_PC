@@ -102,6 +102,7 @@
       </section>
       <div class="actions">
         <button class="btn primary" id="btnConnect" type="button">连接手环</button>
+        <button class="btn soft" id="btnPair" type="button">新连接 / 重新匹配</button>
         <button class="btn ghost" id="btnHr" type="button" disabled>开启实时流</button>
         <button class="btn ghost" id="btnTime" type="button" disabled>同步时间</button>
       </div>
@@ -143,15 +144,14 @@
       </div>
       <button class="repair-link" id="btnRepair" type="button">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3M19.5 12a7.5 7.5 0 0 1-12.8 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.6v3.2h-3.2M6.4 20.4v-3.2h3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        强制重新配对（删设备 → 重新配对）
+        新连接 / 重新匹配（删除旧配对 → 重新配对）
       </button>
 
       <article class="card tip-card">
         <h3>连接说明</h3>
-        <p>连接时自动判断三种状态：① 蓝牙设备里<strong>已有且已配对</strong> → <strong>直接连接</strong>；② <strong>不存在或未配对</strong> → 走<strong>配对</strong>；③ 已配对但<strong>直连失败</strong> → 自动<strong>删除设备后重连配对</strong>。</p>
-        <p>需要手环进入<strong>配对 / 可连接模式</strong>并关闭手机蓝牙；配对时在<strong>手环屏幕</strong>上点“允许”，PC 上不用操作。</p>
+        <p><strong>「连接手环」只负责直接重连</strong>：适用于已配对后蓝牙断开、离开范围回来。已配对时只尝试直接连接，<strong>不会删除配对，也不会重新配对</strong>；尚未配对时会提示你先用「新连接 / 重新匹配」。</p>
+        <p><strong>「新连接 / 重新匹配」</strong>：首次连接或需要重新配对时使用——会先删除旧配对（如有），再让手环进入<strong>配对 / 可连接模式</strong>并在<strong>手环屏幕</strong>上点“允许”，完成后自动连接。配对时请关闭手机蓝牙，PC 上不用操作。</p>
         <p>连接成功后自动开启<strong>实时统计流</strong>：心率、步数、活动热量会持续更新；睡眠等历史数据仍需点「同步健康数据」。</p>
-        <p class="muted">上面的按钮可跳过判断，直接强制删除设备并重新配对。</p>
       </article>
     </section>
 

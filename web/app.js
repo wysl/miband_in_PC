@@ -235,12 +235,22 @@
 
     // buttons
     const setBtn = (id, text) => { const b = $(id); if (b) b.textContent = text; };
-    const connectLabel = busy && /连接|配对|检查|删除/.test(s.busyLabel || "") ? (connected ? "断开连接" : "连接中…") : connected ? "断开连接" : "连接手环";
+    const connectLabel = connected ? "断开连接" : (busy ? "连接中…" : "连接手环");
     for (const id of ["btnConnect", "btnConnect2"]) {
       const b = $(id); if (!b) continue;
       b.textContent = connectLabel;
       b.classList.toggle("is-live", connected);
+      if (!connected) b.disabled = busy;
     }
+    // 首页：未连接时显示「新连接 / 重新匹配」，隐藏不能用的实时流/同步时间；连接后反过来
+    const pairBusy = busy && !connected && /配对|匹配|删除|建立连接|检查蓝牙/.test(s.busyLabel || "");
+    const pairBtn = $("btnPair");
+    if (pairBtn) {
+      pairBtn.style.display = connected ? "none" : "";
+      pairBtn.textContent = pairBusy ? "匹配中…" : "新连接 / 重新匹配";
+      pairBtn.disabled = busy;
+    }
+    for (const id of ["btnHr", "btnTime"]) { const b = $(id); if (b) b.style.display = connected ? "" : "none"; }
     const hrLabel = hrBusy ? "处理中…" : streaming ? "停止实时流" : "开启实时流";
     for (const id of ["btnHr", "btnHr2"]) { const b = $(id); if (!b) continue; b.textContent = hrLabel; b.disabled = !connected || busy; }
     for (const id of ["btnTime", "btnTime2"]) { const b = $(id); if (!b) continue; b.disabled = !connected || busy; }
@@ -296,7 +306,7 @@
     const connect = () => {
       if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
       if (state.connected) post("/api/disconnect", "正在断开…");
-      else { toast("开始连接：自动判断 直接连接 / 配对 / 重连配对…需要时请在手环屏幕点允许", 3600); post("/api/connect"); }
+      else { toast("正在直接重连（不会删除配对）；首次配对请点「新连接 / 重新匹配」", 3600); post("/api/connect"); }
     };
     for (const id of ["btnConnect", "btnConnect2"]) { const b = $(id); if (b) b.addEventListener("click", connect); }
     for (const id of ["btnHr", "btnHr2"]) {
@@ -320,12 +330,15 @@
         post("/api/sync-health");
       });
     }
-    const repair = $("btnRepair");
-    if (repair) repair.addEventListener("click", () => {
-      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
-      toast("强制重新配对：删除旧配对 → 重新配对，请在手环屏幕点“允许”", 3600);
-      post("/api/repair");
-    });
+    for (const id of ["btnPair", "btnRepair"]) {
+      const b = $(id);
+      if (!b) continue;
+      b.addEventListener("click", () => {
+        if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+        toast("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 连接（手环屏幕点“允许”）", 4000);
+        post("/api/repair");
+      });
+    }
     const mini = $("miniCard");
     if (mini) {
       const openDevice = () => switchTab("device");

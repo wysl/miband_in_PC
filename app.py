@@ -237,54 +237,43 @@ class Service:
         return await open_session(DEFAULT_ADDR, "nonce", attempts=3, auto_repair=False, connect_timeout=12.0)
 
     async def _connect(self, repair: bool = False):
-        """连接状态机：
-        ① Windows 蓝牙里已有且已配对 → 直接连接（不解除配对、不重走配对）
-        ② 未配对 / 蓝牙里没有记录 → 走配对流程，再连接
-        ③ 已配对但直连失败 → 重连配对：先删设备（解除配对）→ 重新配对 → 再连接
-        ④ 调用方明确要求强制重配（repair=True）→ 直接走 ③
+        """两个独立入口：
+        - repair=False（首页「连接手环」）：只做已配对设备的直接重连；不会配对，也不会删除/修改配对；
+        - repair=True（「新连接 / 重新匹配」）：删除旧配对（如有）→ 重新配对（手环屏幕确认）→ 连接。
         """
         if self.session is not None:
             self.add_log("已经连接，无需重复连接")
             return
         from classic_pair import is_classic_paired, unpair_classic
-        self.patch(busy=True, busyLabel="① 检查蓝牙配对状态…", source="live")
+        self.patch(busy=True, busyLabel=("正在新连接 / 重新匹配…" if repair else "正在重新连接手环…"), source="live")
         try:
             paired = bool(await is_classic_paired())
-            self.add_log(f"连接状态机：蓝牙设备{'已存在且已配对' if paired else '不存在或未配对'}")
             if repair:
+                self.add_log("新连接 / 重新匹配：删除旧配对 → 手环配对模式确认 → 建立连接")
                 if paired:
-                    self.patch(busyLabel="③ 正在删除旧配对…")
+                    self.patch(busyLabel="正在删除旧配对…")
                     await unpair_classic(quiet=True); await asyncio.sleep(0.5)
-                await self._do_pair("③ 正在重新配对（手环屏幕点允许）…",
-                                    "重新配对：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”")
-                sess = await self._direct_connect("③ 配对完成，正在建立连接…")
-            elif paired:
-                # ① 已配对：直接连接（给足超时，不解除配对）
-                try:
-                    sess = await self._direct_connect("① 已配对，正在直接连接…")
-                except Exception as direct_err:  # noqa: BLE001
-                    self.add_log(f"直接连接失败（{type(direct_err).__name__}），进入重连配对流程", "warn")
-                    # ③ 重连配对：先删设备（解除配对）→ 重新配对 → 连接
-                    self.patch(busyLabel="③ 直接连接失败，正在删除旧配对…")
-                    await unpair_classic(quiet=True); await asyncio.sleep(0.5)
-                    await self._do_pair("③ 正在重新配对（手环屏幕点允许）…",
-                                        "重连配对：旧配对已删除，请在已进入配对模式的手环屏幕上点“允许”")
-                    sess = await self._direct_connect("③ 重新配对完成，正在建立连接…")
+                    self.add_log("旧配对已删除", "warn")
+                await self._do_pair("正在配对（手环屏幕点允许）…",
+                                    "新连接 / 重新匹配：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”")
+                sess = await self._direct_connect("配对完成，正在建立连接…")
             else:
-                # ② 不存在 / 未配对：走配对，然后连接
-                await self._do_pair("② 未配对，正在配对（手环屏幕点允许）…",
-                                    "首次配对：请确认手环已进入配对/可连接模式，并在手环屏幕上点“允许”")
-                sess = await self._direct_connect("② 配对完成，正在建立连接…")
+                if not paired:
+                    self.patch(busy=False, busyLabel="", source="cache")
+                    self.add_log("尚未与手环配对，不能直接重连；请点击「新连接 / 重新匹配」完成首次配对", "warn")
+                    return
+                self.add_log("已配对：只尝试直接重连，不会删除或修改配对")
+                sess = await self._direct_connect("已配对，正在直接重连…")
             await self._after_connect(sess)
         except Exception as e:  # noqa: BLE001
             self.patch(busy=False, busyLabel="")
             self.add_log(f"连接失败：{type(e).__name__}: {str(e)[:180]}", "err")
             self.patch(source="cache" if self.session is None else "live")
             if self.session is None:
-                self.add_log("提示：请确认手环已进入配对/可连接模式、手机蓝牙已关闭；若仍失败可在「设备」页点“重新配对”再试", "warn")
+                self.add_log("提示：手环离开范围/断线回来后，请确认它在身边、处于可连接状态且手机蓝牙已关闭，再点「连接手环」重试；只有首次配对或需要重新匹配时，才点「新连接 / 重新匹配」（会删除旧配对并需手环确认）", "warn")
 
     async def _repair(self):
-        """用户明确要求重新配对：先断开会话（如有），再解配/配对/连接。"""
+        """用户点「新连接 / 重新匹配」：先断开当前会话（如有），再删除旧配对（如有）→ 配对 → 连接。"""
         if self.state.get("busy"):
             self.add_log("当前有操作在进行中，请稍候", "warn")
             return
