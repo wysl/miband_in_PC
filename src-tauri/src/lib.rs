@@ -1,0 +1,331 @@
+//! Tauri 2 外壳：启动打包好的 Python sidecar（miband-core.exe），
+//! 等本地 HTTP/SSE 服务就绪后，用 WebView2 原生窗口加载现有网页界面。
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::windows::process::CommandExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+struct SidecarState {
+    child: Mutex<Option<Child>>,
+    job: Mutex<Option<isize>>,
+}
+
+impl SidecarState {
+    fn new(child: Child, job: Option<isize>) -> Self {
+        Self {
+            child: Mutex::new(Some(child)),
+            job: Mutex::new(job),
+        }
+    }
+
+    fn kill(&self) {
+        let job = self.job.lock().ok().and_then(|mut g| g.take());
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let pid = child.id();
+                let _ = child.kill();
+                let _ = child.wait();
+                if job.is_none() {
+                    // 兜底：没有 Job Object 时用 taskkill 结束 PyInstaller bootloader 的子进程
+                    let _ = Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/T", "/F"])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
+        // KILL_ON_JOB_CLOSE：关闭 Job 句柄会结束 sidecar 及其所有子进程（含 onefile 解压出的 Python 进程）
+        if let Some(handle) = job {
+            unsafe {
+                CloseHandle(handle as _);
+            }
+        }
+    }
+}
+
+impl Drop for SidecarState {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("MIBAND_DATA_DIR") {
+        if !p.trim().is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            return PathBuf::from(local).join("MiBandPC");
+        }
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("MiBandPC")
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(8765)
+}
+
+fn append_log(dir: &Path, msg: &str) {
+    let log_dir = dir.join("logs");
+    let _ = fs::create_dir_all(&log_dir);
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("launcher.log"))
+    {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+fn sidecar_candidates(app: &tauri::App) -> Vec<PathBuf> {
+    let mut list: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("MIBAND_CORE_PATH") {
+        if !p.trim().is_empty() {
+            list.push(PathBuf::from(p));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            list.push(dir.join("miband-core.exe"));
+            list.push(dir.join("binaries").join("miband-core.exe"));
+            list.push(dir.join("resources").join("miband-core.exe"));
+        }
+    }
+    if let Ok(res) = app.path().resource_dir() {
+        list.push(res.join("miband-core.exe"));
+        list.push(res.join("binaries").join("miband-core.exe"));
+        list.push(res.join("resources").join("miband-core.exe"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        list.push(cwd.join("binaries").join("miband-core.exe"));
+        list.push(cwd.join("src-tauri").join("binaries").join("miband-core.exe"));
+    }
+    list
+}
+
+fn wait_ready(port: u16, child: &mut Child, timeout: Duration) -> bool {
+    let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        match child.try_wait() {
+            Ok(Some(_)) => return false,
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    false
+}
+
+/// 创建 Windows Job Object（KILL_ON_JOB_CLOSE），返回句柄数值。
+fn create_kill_on_close_job() -> Option<isize> {
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            CloseHandle(job);
+            return None;
+        }
+        Some(job as isize)
+    }
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::new();
+    for b in input.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn error_page_url(log_path: &Path) -> String {
+    let safe_log = log_path
+        .to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>启动失败</title></head>\
+         <body style=\"margin:0;background:#f7f2ec;color:#2b2118;font-family:'Microsoft YaHei',sans-serif;padding:36px 26px;\">\
+         <h2 style=\"margin:0 0 12px;font-size:22px;\">后台服务启动失败</h2>\
+         <p style=\"line-height:1.8;color:#6f655b;font-size:14px;\">没有找到或无法启动 <b>miband-core.exe</b>。<br>\
+         请查看日志：</p><p style=\"font-family:Consolas,monospace;font-size:12px;word-break:break-all;background:#fff;padding:12px;border-radius:10px;\">{}</p>\
+         <p style=\"line-height:1.8;color:#6f655b;font-size:14px;\">若从源码运行，请先执行 <code>python scripts/build_sidecar.py</code> 生成 sidecar；\
+         若已安装，请确认安装目录中的 <code>binaries\\miband-core.exe</code> 未被删除。</p></body></html>",
+        safe_log
+    );
+    format!("data:text/html;charset=utf-8,{}", percent_encode(&html))
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let dir = data_dir();
+            let _ = fs::create_dir_all(dir.join("logs"));
+            append_log(&dir, &format!("launcher start; data_dir={}", dir.display()));
+
+            let candidates = sidecar_candidates(app);
+            let sidecar = candidates.iter().find(|p| p.is_file()).cloned();
+            let port = free_port();
+            let mut running: Option<(Child, Option<isize>)> = None;
+            let mut failure_reason = String::new();
+
+            match sidecar {
+                Some(path) => {
+                    append_log(&dir, &format!("sidecar={}; port={}", path.display(), port));
+                    let stdout_file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("logs").join("sidecar.log"))
+                        .ok();
+                    let stderr_file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("logs").join("sidecar.log"))
+                        .ok();
+                    let mut cmd = Command::new(&path);
+                    cmd.args(["--no-browser", "--port", &port.to_string()]);
+                    cmd.env("MIBAND_DATA_DIR", &dir);
+                    cmd.env("PYTHONUTF8", "1");
+                    cmd.env("PYTHONIOENCODING", "utf-8");
+                    // 手环 MAC 地址：优先使用环境变量，其次读取数据目录下的 config.json
+                    if std::env::var_os("MIBAND_ADDR").is_none() {
+                        if let Ok(raw) = fs::read_to_string(dir.join("config.json")) {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                if let Some(addr) = v.get("address").and_then(|x| x.as_str()) {
+                                    if !addr.trim().is_empty() {
+                                        cmd.env("MIBAND_ADDR", addr.trim());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cmd.stdin(Stdio::null());
+                    if let Some(f) = stdout_file {
+                        cmd.stdout(Stdio::from(f));
+                    } else {
+                        cmd.stdout(Stdio::null());
+                    }
+                    if let Some(f) = stderr_file {
+                        cmd.stderr(Stdio::from(f));
+                    } else {
+                        cmd.stderr(Stdio::null());
+                    }
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+
+                    match cmd.spawn() {
+                        Ok(mut child) => {
+                            let job = create_kill_on_close_job();
+                            if let Some(job_handle) = job {
+                                let ok = unsafe {
+                                    AssignProcessToJobObject(job_handle as _, child.as_raw_handle() as _)
+                                };
+                                if ok == 0 {
+                                    append_log(&dir, "warning: AssignProcessToJobObject failed");
+                                }
+                            }
+                            if wait_ready(port, &mut child, Duration::from_secs(45)) {
+                                append_log(&dir, &format!("sidecar ready; pid={}", child.id()));
+                                running = Some((child, job));
+                            } else {
+                                failure_reason = "后端服务在 45 秒内没有就绪".to_string();
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                if let Some(job_handle) = job {
+                                    unsafe { CloseHandle(job_handle as _); }
+                                }
+                                append_log(&dir, "sidecar not ready in 45s");
+                            }
+                        }
+                        Err(e) => {
+                            failure_reason = format!("无法启动 sidecar：{}", e);
+                            append_log(&dir, &format!("spawn error: {}", e));
+                        }
+                    }
+                }
+                None => {
+                    failure_reason = "未找到 miband-core.exe".to_string();
+                    append_log(&dir, "miband-core.exe not found");
+                }
+            }
+
+            let log_path = dir.join("logs").join("sidecar.log");
+            let url = if let Some((child, job)) = running {
+                app.manage(SidecarState::new(child, job));
+                format!("http://127.0.0.1:{}/", port)
+            } else {
+                append_log(&dir, &format!("startup failed: {}", failure_reason));
+                error_page_url(&log_path)
+            };
+
+            let parsed: tauri::Url = url
+                .parse()
+                .map_err(|e| std::io::Error::other(format!("bad window url: {}", e)))?;
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
+                .title("手环 · PC")
+                .inner_size(470.0, 940.0)
+                .min_inner_size(390.0, 700.0)
+                .resizable(true)
+                .center()
+                .build()?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<SidecarState>() {
+                state.kill();
+            }
+        }
+    });
+}

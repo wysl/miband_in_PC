@@ -522,7 +522,8 @@ async def sync_health(band, days: int = 7, log_fn=log.info, max_files: int = 60)
 async def sync_cloud_sleep(days: int = 7, log_fn=log.info) -> list[dict]:
     """补充睡眠数据：手环已把睡眠文件上传给 Mi Fitness 后，活动列表里可能不再提供它；
     这里用同一个小米账号从云端读回手机已同步的睡眠摘要（来源标记 origin=cloud）。"""
-    root = STATE.parent.parent
+    # 源码运行：工作目录（包含 token.json / mi-fitness）；打包运行：%LOCALAPPDATA%\MiBandPC
+    root = STATE.parent if getattr(sys, "frozen", False) else STATE.parent.parent
     src = root / "mi-fitness" / "src"
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))

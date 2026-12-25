@@ -11,7 +11,17 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 from bleak import BleakClient
 
-ROOT = pathlib.Path(__file__).resolve().parent
+def _resolve_root() -> pathlib.Path:
+    """源码运行：项目目录；PyInstaller 打包运行：持久化的用户数据目录。"""
+    if getattr(sys, "frozen", False):
+        p = os.environ.get("MIBAND_DATA_DIR")
+        if p:
+            return pathlib.Path(p)
+        return pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "MiBandPC"
+    return pathlib.Path(__file__).resolve().parent
+
+
+ROOT = _resolve_root()
 STATE = ROOT / "state"
 DEFAULT_ADDR = os.environ.get("MIBAND_ADDR", "AA:BB:CC:DD:EE:FF")
 SERVICE = "0000fe95-0000-1000-8000-00805f9b34fb"

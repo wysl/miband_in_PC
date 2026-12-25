@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import mimetypes
+import os
 import pathlib
 import queue as queuelib
 import subprocess
@@ -27,9 +28,15 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-ROOT = pathlib.Path(__file__).resolve().parent
+SOURCE_ROOT = pathlib.Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    BUNDLE_ROOT = pathlib.Path(getattr(sys, "_MEIPASS", SOURCE_ROOT))
+    ROOT = pathlib.Path(os.environ.get("MIBAND_DATA_DIR") or (pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "MiBandPC"))
+    WEB = BUNDLE_ROOT / "web"
+else:
+    ROOT = SOURCE_ROOT
+    WEB = ROOT / "web"
 STATE = ROOT / "state"
-WEB = ROOT / "web"
 sys.path.insert(0, str(ROOT))
 
 from band import DEFAULT_ADDR  # noqa: E402

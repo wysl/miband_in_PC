@@ -1,6 +1,6 @@
 # miband_in_PC
 
-在 Windows PC 上通过**蓝牙经典 SPP（RFCOMM）**直连小米手环 11（Vela / protobuf 协议）的本地伴侣应用：完成配对、应用层鉴权、读取设备信息/电量、同步时间、持续实时心率/步数/热量推送，并拉取活动文件解析每日活动与睡眠摘要。界面是一个手机比例的轻量本地 Web UI（Python 标准库 HTTP 服务 + 原生 HTML/CSS/JS，SSE 实时推送），用 Edge `--app` 窗口打开。
+在 Windows PC 上通过**蓝牙经典 SPP（RFCOMM）**直连小米手环 11（Vela / protobuf 协议）的本地伴侣应用：完成配对、应用层鉴权、读取设备信息/电量、同步时间、持续实时心率/步数/热量推送，并拉取活动文件解析每日活动与睡眠摘要。界面是一个手机比例的轻量本地 Web UI（Python 标准库 HTTP 服务 + 原生 HTML/CSS/JS，SSE 实时推送）。提供 **Tauri 2 原生窗口（WebView2）x64 桌面版**，也可以用 Edge `--app` / 浏览器源码方式运行。
 
 > 非官方项目，与小米无关；仅用于个人学习、研究与自己的设备。协议来自公开的社区逆向成果，固件升级后可能失效。
 
@@ -38,14 +38,18 @@
 ## 目录结构
 
 ```
-app.py            # 本地 HTTP 服务 + Edge --app 窗口启动器 + 状态机/实时流/SSE
+app.py            # 本地 HTTP 服务 + 状态机/实时流/SSE（源码运行时的 Edge --app 启动器）
 band.py           # BLE V2 / protobuf 编解码 / 鉴权 KDF / 加密（协议核心，也包含 BLE 实时流）
 spp_band.py       # 经典蓝牙 SPP 客户端（V1 探测→V2 会话→鉴权→info/time/hr/sync）
 classic_pair.py   # WinRT 蓝牙经典配对 / 解配工具
 health.py         # 活动文件同步 + 睡眠/每日汇总/每日明细解析 + 云端睡眠摘要补充
+sidecar_entry.py  # PyInstaller 打包入口（预导入 WinRT / 可选云端依赖）
 web/index.html    # 界面结构
 web/app.css       # 样式（暖纸底 + 深色活动主卡 + 珊瑚橙强调色）
 web/app.js        # 原生 JS：SSE 渲染、睡眠/心率曲线、按钮交互
+src-tauri/        # Tauri 2（Rust）桌面外壳：启动 sidecar、WebView2 原生窗口、图标与 NSIS 打包配置
+scripts/build_sidecar.py  # 用 PyInstaller 构建 miband-core.exe
+package.json      # Tauri CLI 依赖
 start-ui.bat      # Windows 双击启动
 requirements.txt  # Python 依赖
 docs/screenshots/ # README 界面截图（示例数据）
@@ -120,6 +124,49 @@ python spp_band.py sync 7     # 同步近 7 天活动文件
 python spp_band.py info --repair   # 直接走“强制重新配对”
 python classic_pair.py --unpair    # 仅解除经典配对
 ```
+
+## 打包成 Tauri 2 桌面应用（x64 exe）
+
+桌面版 = **Tauri 2 原生窗口（Rust + WebView2）** + 随安装包一起分发的 **Python sidecar（`miband-core.exe`，PyInstaller 打包）**。Tauri 外壳在启动时随机选一个本地回环端口拉起 sidecar（无控制台窗口），等待 `/api` 就绪后把现有 Web UI 加载进原生窗口；窗口关闭/应用退出时自动结束 sidecar。蓝牙协议、SSE、健康解析等核心代码全部复用 Python 版本，避免用 Rust 重写协议带来的回归风险。
+
+### 构建前置条件
+
+- Windows 10/11 x64、WebView2 Runtime（Windows 11 自带）
+- Rust stable MSVC 工具链（`rustup default stable-msvc`）+ Visual Studio Build Tools（C++ 生成工具与 Windows SDK）
+- Node.js + pnpm（安装 `@tauri-apps/cli`）
+- Python 3.10+ 并已安装 `requirements.txt` 与 `pyinstaller`
+
+### 构建步骤
+
+```bash
+pip install -r requirements.txt pyinstaller
+python scripts/build_sidecar.py       # 输出 src-tauri/binaries/miband-core.exe
+pnpm install
+pnpm tauri build                      # 首次会下载 Rust crates 与 NSIS 工具
+```
+
+构建产物：
+
+- 安装包：`src-tauri/target/release/bundle/nsis/MiBand PC_0.1.0_x64-setup.exe`（NSIS，当前用户安装，无需管理员权限）
+- 绿色版：`src-tauri/target/release/miband-pc.exe` + 同目录的 `miband-core.exe`（也可设置环境变量 `MIBAND_CORE_PATH` 指向 sidecar）
+
+### 桌面版的配置与数据目录
+
+桌面版不把任何个人数据写进仓库或安装目录，运行时统一放在 `%LOCALAPPDATA%\MiBandPC\`：
+
+```text
+%LOCALAPPDATA%\MiBandPC\
+  config.json              # {"address": "AA:BB:CC:DD:EE:FF"}，Tauri 外壳读取后作为 MIBAND_ADDR 传给 sidecar
+  state\band_key.json      # 手环 auth key 与 phone_id（自己准备）
+  state\health.json        # 同步后生成
+  state\owner_token.json   # 可选：云端睡眠所属账号 token
+  token.json               # 可选：云端睡眠登录态
+  logs\launcher.log, sidecar.log
+```
+
+如果设置了环境变量 `MIBAND_DATA_DIR` 则改用该目录；`MIBAND_ADDR` 环境变量优先级高于 `config.json`。可选云端睡眠：构建时若存在 `../mi-fitness/src`（或设置 `MIFITNESS_SRC`）会自动一并打包；运行时把 `token.json`（及可选 `state/owner_token.json`）放到上述数据目录即可，没有也能正常使用手环核心功能。
+
+> 说明：PyInstaller 6.x / Python 3.15 打包 `cryptography` 需要 `python3t.dll`，`scripts/build_sidecar.py` 会自动从 Python 安装目录的 `abi3t-compat` 加入；Python 3.12/3.13 环境没有该文件也能正常构建。
 
 ## 使用流程
 

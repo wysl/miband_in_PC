@@ -15,6 +15,15 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+build_sidecar/
+
+# Tauri / Node
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/*.exe
+src-tauri/binaries/*.pdb
+src-tauri/Cargo.lock.bak
 
 # 凭证
 cert/
