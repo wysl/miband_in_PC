@@ -4,14 +4,18 @@
 > 实时心率步数监控 · 30 天云端与本地健康趋势 · Tauri 2 原生桌面窗口（含系统托盘）· 零外部前端依赖。
 
 <p align="center">
-  <img src="docs/screenshots/home.png" width="245" alt="首页" />
+  <img src="docs/screenshots/home.png" width="235" alt="首页" />
   &nbsp;&nbsp;
-  <img src="docs/screenshots/device.png" width="245" alt="设备" />
+  <img src="docs/screenshots/trends.png" width="235" alt="健康趋势" />
   &nbsp;&nbsp;
-  <img src="docs/screenshots/log.png" width="245" alt="运行日志" />
+  <img src="docs/screenshots/device.png" width="235" alt="设备与云端同步" />
 </p>
 
-<p align="center"><sub>截图为演示数据，实际界面展示连接手环或同步小米云端后的真实数据。</sub></p>
+<p align="center">
+  <img src="docs/screenshots/overlay.png" width="280" alt="5% 透明底桌面心率浮窗（游戏挂件）" />
+</p>
+
+<p align="center"><sub>上方依次为首页、健康趋势、设备与云端同步；下方为 5% 透明底桌面悬浮心率挂件（支持置顶、鼠标穿透防误触与月白/黑底切换；设备序列号与 UID 已脱敏处理）。</sub></p>
 
 ---
 
