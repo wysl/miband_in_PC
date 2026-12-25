@@ -4,7 +4,7 @@
 > 实时心率步数监控 · 30 天云端与本地健康趋势 · Tauri 2 原生桌面窗口（含系统托盘）· 零外部前端依赖。
 
 <p align="center">
-  <img src="docs/screenshots/home.png" width="235" alt="首页" />
+  <img src="docs/screenshots/home.webp" width="235" alt="首页（实时心率动图）" />
   &nbsp;&nbsp;
   <img src="docs/screenshots/trends.png" width="235" alt="健康趋势" />
   &nbsp;&nbsp;
@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/overlay.png" width="280" alt="5% 透明底桌面心率浮窗（游戏挂件）" />
+  <img src="docs/screenshots/overlay.webp" width="280" alt="5% 透明底桌面心率浮窗（实时动图）" />
 </p>
 
-<p align="center"><sub>上方依次为首页、健康趋势、设备与云端同步；下方为 5% 透明底桌面悬浮心率挂件（支持置顶、鼠标穿透防误触与月白/黑底切换；设备序列号与 UID 已脱敏处理）。</sub></p>
+<p align="center"><sub>上方依次为首页（实时心率动图）、健康趋势、设备与云端同步；下方为 5% 透明底桌面悬浮心率挂件实时动图（支持心率区间变色、置顶、鼠标穿透防误触与月白/黑底切换；设备序列号与 UID 已脱敏处理）。</sub></p>
 
 ---
 
