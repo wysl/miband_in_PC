@@ -6,9 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,13 +16,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.DevicesOther
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,6 +37,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,48 +72,62 @@ fun DeviceScreen(
         else -> "右上角"
     }
     val previewHr = state.realtime?.heartRate ?: state.health.cloudHrSeries.lastOrNull()?.bpm ?: 78
+    val keyRec = state.bandKeys.firstOrNull { it.key.length == 32 }
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 26.dp, vertical = 22.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Left Column: Xiaomi Account QR + Overlay Card with Live Pill Preview
-        Column(
-            modifier = Modifier
-                .weight(0.95f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            TvCard(modifier = Modifier.fillMaxWidth().weight(1f), accent = TvColors.Gold, padding = 18.dp) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("小米账号与云端", color = TvColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            StatusPill(
-                                text = if (state.token != null) "已登录" else "未登录",
-                                dotColor = if (state.token != null) TvColors.Green else TvColors.TextMuted
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (state.token != null) {
-                                "UID ${state.token.userId} · 已读取 ${state.bandKeys.size} 台设备密钥"
+        // Page Header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("设备与设置", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "单列遥控器布局 · 上下切换分组，左右选择操作",
+                        color = TvColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                StatusPill(
+                    text = state.statusText,
+                    dotColor = when (state.connectionState) {
+                        ConnectionState.CONNECTED -> TvColors.Green
+                        ConnectionState.CLOUD_ONLY -> TvColors.Cyan
+                        ConnectionState.CONNECTING, ConnectionState.AUTHENTICATING -> TvColors.Gold
+                        ConnectionState.DISCONNECTED -> TvColors.TextMuted
+                    },
+                    pulsing = isConnected
+                )
+            }
+        }
+
+        // 1. Xiaomi Account & Cloud Sync (single horizontal row + expandable QR pedestal)
+        item {
+            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.Gold, padding = 18.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        SectionTitle(
+                            icon = Icons.Rounded.AccountCircle,
+                            tint = TvColors.Gold,
+                            title = "小米账号与云端同步",
+                            subtitle = if (state.token != null) {
+                                "UID ${state.token.userId} · " + (keyRec?.let { "${it.name} (密钥已就绪)" } ?: "云端已登录")
                             } else {
-                                "扫码登录后自动获取手环 Auth Key、MAC 与 30 天云端趋势"
+                                "扫码登录后自动读取手环密钥与近 30 天云端趋势"
                             },
-                            color = TvColors.TextSecondary,
-                            fontSize = 12.sp
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.width(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (state.qrState == "loading" || state.qrState == "ready") {
                                 TvButton(
@@ -140,24 +160,25 @@ fun DeviceScreen(
                         }
                     }
 
-                    // QR Pedestal Area
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(top = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val bmp = state.qrBitmap
-                        if (bmp != null) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Expandable QR Code Box (only shown when actively scanning)
+                    val bmp = state.qrBitmap
+                    if (bmp != null || state.qrState == "loading" || state.qrState == "syncing") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(TvColors.BgDeep.copy(alpha = 0.65f))
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp)
+                        ) {
+                            if (bmp != null) {
                                 Box(
                                     modifier = Modifier
-                                        .size(164.dp)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .size(148.dp)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(Color.White)
-                                        .padding(10.dp),
-                                    contentAlignment = Alignment.Center
+                                        .padding(8.dp)
                                 ) {
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
@@ -165,45 +186,73 @@ fun DeviceScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(state.qrHint, color = TvColors.Gold, fontSize = 11.sp)
                             }
-                        } else {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                val hint = state.qrHint.ifBlank {
-                                    if (state.token != null) "云端同步就绪，支持随时刷新或直连手环" else "点击上方「扫码登录」在屏幕生成二维码"
-                                }
-                                Text(hint, color = TvColors.TextSecondary, fontSize = 12.sp)
-                                val keyRec = state.bandKeys.firstOrNull { it.key.length == 32 }
-                                if (keyRec != null) {
-                                    Text(
-                                        "${keyRec.name} (${keyRec.model})",
-                                        color = TvColors.Cyan,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        "MAC ${state.settings.bandAddress.ifBlank { keyRec.mac }} · Key ${keyRec.key.take(6)}***",
-                                        color = TvColors.TextMuted,
-                                        fontSize = 11.sp
-                                    )
-                                }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("手机扫码确认登录", color = TvColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(state.qrHint, color = TvColors.Gold, fontSize = 13.sp)
                             }
                         }
                     }
                 }
             }
+        }
 
-            // Overlay Settings Card with live mini preview pill
-            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.HeartRed, padding = 16.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 2. Bluetooth Direct Connect & Transport Mode
+        item {
+            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.Cyan, padding = 18.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    SectionTitle(
+                        icon = if (isConnected) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
+                        tint = TvColors.Cyan,
+                        title = "蓝牙直连与通道",
+                        subtitle = "目标 MAC：${state.settings.bandAddress.ifBlank { "未选择（心率广播可自动扫描）" }}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (isConnected) {
+                            TvButton("断开", onClick = onDisconnect, accent = TvColors.HeartRed, compact = true)
+                            if (state.activeTransport != "hr_broadcast") {
+                                TvButton("查找", onClick = onFindBand, accent = TvColors.Gold, compact = true)
+                                TvButton("对时", onClick = onSyncTime, accent = TvColors.Green, compact = true)
+                            }
+                        } else {
+                            TvButton("连接", icon = Icons.Rounded.Bluetooth, onClick = onConnect, accent = TvColors.Cyan, compact = true)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        TvButton("自动", onClick = { onSetTransport("auto") }, selected = state.settings.transport == "auto", accent = TvColors.Cyan, compact = true)
+                        TvButton("心率广播", onClick = { onSetTransport("hr_broadcast") }, selected = state.settings.transport == "hr_broadcast", accent = TvColors.HeartRed, compact = true)
+                        TvButton("SPP", onClick = { onSetTransport("spp") }, selected = state.settings.transport == "spp", accent = TvColors.Cyan, compact = true)
+                        TvButton("BLE", onClick = { onSetTransport("ble") }, selected = state.settings.transport == "ble", accent = TvColors.Cyan, compact = true)
+                    }
+                }
+            }
+        }
+
+        // 3. Global Floating HR Overlay (with live mini pill preview)
+        item {
+            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.HeartRed, padding = 18.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("全局悬浮心率挂件", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        // Mini live preview of the overlay pill!
+                        SectionTitle(
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            tint = TvColors.HeartRed,
+                            title = "全局悬浮心率挂件",
+                            subtitle = "看剧/B站时角落常驻，返回本应用自动隐藏"
+                        )
+                        // Mini live preview pill
                         val isMoon = state.settings.overlayTheme == "moon"
                         Row(
                             modifier = Modifier
@@ -221,16 +270,13 @@ fun DeviceScreen(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text(
-                                " BPM",
-                                color = if (isMoon) Color(0xFF64748B) else TvColors.TextSecondary,
-                                fontSize = 9.sp
-                            )
+                            Text(" BPM", color = if (isMoon) Color(0xFF64748B) else TvColors.TextSecondary, fontSize = 9.sp)
                         }
                     }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvButton(
-                            label = if (state.settings.overlayEnabled) "悬浮: 开" else "悬浮: 关",
+                            label = if (state.settings.overlayEnabled) "已开启" else "已关闭",
                             onClick = onToggleOverlay,
                             accent = TvColors.HeartRed,
                             selected = state.settings.overlayEnabled,
@@ -248,97 +294,101 @@ fun DeviceScreen(
             }
         }
 
-        // Right Column: Bluetooth Controls + Paired List + Console Log
-        Column(
-            modifier = Modifier
-                .weight(1.05f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.Cyan, padding = 16.dp) {
+        // 4. Paired Bluetooth Devices (single horizontal strip)
+        item {
+            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.Gold, padding = 18.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("蓝牙直连与通道", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = state.settings.bandAddress.ifBlank { "未选择 MAC" },
-                            color = TvColors.Cyan,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        SectionTitle(
+                            icon = Icons.Rounded.DevicesOther,
+                            tint = TvColors.Gold,
+                            title = "已配对蓝牙设备",
+                            subtitle = "点击选择要优先匹配的手环设备"
                         )
+                        TvButton("刷新列表", icon = Icons.Rounded.Refresh, onClick = onRefreshBt, accent = TvColors.Gold, compact = true)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isConnected) {
-                            TvButton("断开", onClick = onDisconnect, accent = TvColors.HeartRed, compact = true)
-                            if (state.activeTransport != "hr_broadcast") {
-                                TvButton("查找手环", onClick = onFindBand, accent = TvColors.Gold, compact = true)
-                                TvButton("对时", onClick = onSyncTime, accent = TvColors.Green, compact = true)
-                            }
-                        } else {
-                            TvButton("连接手环", icon = Icons.Rounded.Bluetooth, onClick = onConnect, accent = TvColors.Cyan, compact = true)
-                            TvButton("刷新蓝牙", icon = Icons.Rounded.Refresh, onClick = onRefreshBt, accent = TvColors.Gold, compact = true)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("通道", color = TvColors.TextMuted, fontSize = 12.sp)
-                        TvButton("自动", onClick = { onSetTransport("auto") }, selected = state.settings.transport == "auto", accent = TvColors.Cyan, compact = true)
-                        TvButton("心率广播", onClick = { onSetTransport("hr_broadcast") }, selected = state.settings.transport == "hr_broadcast", accent = TvColors.HeartRed, compact = true)
-                        TvButton("SPP", onClick = { onSetTransport("spp") }, selected = state.settings.transport == "spp", accent = TvColors.Cyan, compact = true)
-                        TvButton("BLE", onClick = { onSetTransport("ble") }, selected = state.settings.transport == "ble", accent = TvColors.Cyan, compact = true)
-                    }
-                }
-            }
-
-            TvCard(modifier = Modifier.fillMaxWidth().height(132.dp), accent = TvColors.Gold, padding = 14.dp) {
-                Column(Modifier.fillMaxSize()) {
-                    Text(
-                        "已配对蓝牙设备（点击选为目标手环）",
-                        color = TvColors.TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.height(6.dp))
                     if (state.btDevices.isEmpty()) {
                         Text("暂无已配对蓝牙设备", color = TvColors.TextMuted, fontSize = 12.sp)
                     } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(state.btDevices) { dev ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            state.btDevices.take(3).forEach { dev ->
                                 val selected = dev.address.equals(state.settings.bandAddress, ignoreCase = true)
                                 TvButton(
-                                    label = "${dev.name}  [${dev.address}]" + if (selected) " ✓" else "",
+                                    label = "${dev.name} [${dev.address.takeLast(5)}]" + if (selected) " ✓" else "",
                                     onClick = { onSelectBtDevice(dev.address, dev.name) },
                                     selected = selected,
                                     accent = TvColors.Gold,
                                     compact = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
                     }
                 }
             }
+        }
 
-            TvCard(modifier = Modifier.fillMaxWidth().weight(1f), accent = TvColors.BorderSubtle, padding = 14.dp) {
-                Column(Modifier.fillMaxSize()) {
-                    Text("实时调试日志", color = TvColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(6.dp))
-                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        items(state.logs.reversed()) { line ->
-                            val col = when (line.level) {
-                                "ok" -> TvColors.Green
-                                "warn" -> TvColors.Gold
-                                "err" -> TvColors.HeartRed
-                                else -> TvColors.TextSecondary
-                            }
-                            Text(
-                                text = "[${line.time}] ${line.message}",
-                                color = col,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
+        // 5. Compact Debug Log Footer
+        item {
+            TvCard(modifier = Modifier.fillMaxWidth(), accent = TvColors.BorderSubtle, padding = 14.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Terminal, null, tint = TvColors.TextMuted, modifier = Modifier.size(14.dp))
+                        Text("最近日志", color = TvColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    state.logs.takeLast(4).reversed().forEach { line ->
+                        val col = when (line.level) {
+                            "ok" -> TvColors.Green
+                            "warn" -> TvColors.Gold
+                            "err" -> TvColors.HeartRed
+                            else -> TvColors.TextSecondary
                         }
+                        Text(
+                            text = "[${line.time}] ${line.message}",
+                            color = col,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(tint.copy(alpha = 0.15f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        Column {
+            Text(title, color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = TvColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
         }
     }
 }
