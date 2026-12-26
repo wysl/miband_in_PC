@@ -49,6 +49,7 @@ class HrBroadcastClient(
             .build()
 
         val seen = mutableSetOf<String>()
+        val otherHrCandidates = mutableMapOf<String, Pair<BluetoothDevice, Int>>()
         var fallbackBand: BluetoothDevice? = null
 
         val cb = object : ScanCallback() {
@@ -67,8 +68,15 @@ class HrBroadcastClient(
                 }
 
                 if (has180d) {
-                    onLog("ok", "命中 0x180D 心率广播: '${name.ifBlank { addr }}' ($addr)")
-                    found.complete(dev)
+                    if (isTargetMac || preferredMac.isNullOrBlank()) {
+                        onLog("ok", "命中目标 0x180D 心率广播: '${name.ifBlank { addr }}' ($addr)")
+                        found.complete(dev)
+                    } else {
+                        val prev = otherHrCandidates[addr]
+                        if (prev == null || result.rssi > prev.second) {
+                            otherHrCandidates[addr] = dev to result.rssi
+                        }
+                    }
                 } else if (isTargetMac) {
                     fallbackBand = dev
                 }
@@ -88,7 +96,16 @@ class HrBroadcastClient(
             }
 
         return try {
-            withTimeoutOrNull(timeoutMs) { found.await() } ?: fallbackBand
+            val direct = withTimeoutOrNull(timeoutMs) { found.await() }
+            if (direct != null) {
+                direct
+            } else {
+                val bestOther = otherHrCandidates.values.maxByOrNull { it.second }?.first
+                if (bestOther != null) {
+                    onLog("ok", "未检测到目标 MAC 广播，改连信号最强 0x180D 设备: ${bestOther.name ?: bestOther.address} (${bestOther.address})")
+                }
+                bestOther ?: fallbackBand
+            }
         } finally {
             runCatching { scanner.stopScan(cb) }
         }
