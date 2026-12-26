@@ -48,7 +48,7 @@ if str(SOURCE_ROOT) not in sys.path:
 from band import DEFAULT_ADDR  # noqa: E402
 import spp_band  # noqa: E402
 import health as health_mod  # noqa: E402
-from spp_band import cmd_realtime, parse_realtime, open_session, open_ble_session  # noqa: E402
+from spp_band import cmd_realtime, parse_realtime, open_session, open_ble_session, open_hr_broadcast_session  # noqa: E402
 
 BAND_LOGGER = logging.getLogger("band")
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:\-]?){5}[0-9A-Fa-f]{2}$")
@@ -60,7 +60,7 @@ DEFAULT_SETTINGS = {
     "hrAlertMax": 0,
     "lowBatteryAlert": 20,
     "autoStart": False,
-    "transport": "spp",  # spp | ble | auto
+    "transport": "spp",  # spp | ble | hr_broadcast | auto
     "overlayEnabled": False,
     "overlayAlwaysOnTop": True,
     "overlayClickThrough": False,
@@ -120,7 +120,7 @@ def _read_settings() -> dict:
     except Exception:
         out["lowBatteryAlert"] = 20
     out["autoStart"] = bool(out.get("autoStart", False))
-    if out.get("transport") not in ("spp", "ble", "auto"):
+    if out.get("transport") not in ("spp", "ble", "hr_broadcast", "auto"):
         out["transport"] = "spp"
     out["overlayEnabled"] = bool(out.get("overlayEnabled", False))
     out["overlayAlwaysOnTop"] = bool(out.get("overlayAlwaysOnTop", True))
@@ -500,7 +500,7 @@ class Service:
             want_as = bool(data["autoStart"])
             if _apply_windows_autostart(want_as):
                 cur["autoStart"] = want_as
-        if "transport" in data and data["transport"] in ("spp", "ble", "auto"):
+        if "transport" in data and data["transport"] in ("spp", "ble", "hr_broadcast", "auto"):
             cur["transport"] = data["transport"]
         if "overlayEnabled" in data:
             cur["overlayEnabled"] = bool(data["overlayEnabled"])
@@ -1026,8 +1026,9 @@ class Service:
             battery=batt.get("level", self.state["device"]["battery"]),
             batteryState=batt.get("state", self.state["device"]["batteryState"]),
         )
+        is_hr_bcast = bool(getattr(sess.band, "is_hr_broadcast", False))
         time_synced = False
-        if self.state.get("settings", {}).get("autoSyncTime"):
+        if not is_hr_bcast and self.state.get("settings", {}).get("autoSyncTime"):
             try:
                 await sess.sync_time()
                 time_synced = True
@@ -1043,12 +1044,16 @@ class Service:
             timeSynced=time_synced,
         )
         self._persist_cache(force=True)
-        self.add_log("连接成功：设备信息与电量已更新", "ok")
+        if is_hr_bcast:
+            self.add_log("BLE 心率广播已连接（无需断开手机，持续接收实时心率）", "ok")
+        else:
+            self.add_log("连接成功：设备信息与电量已更新", "ok")
         self._start_stream()
         if self.battery_task is not None and not self.battery_task.done():
             self.battery_task.cancel()
         self.battery_task = asyncio.create_task(self._battery_loop(sess))
-        asyncio.create_task(self._post_connect_sync(sess))
+        if not is_hr_bcast:
+            asyncio.create_task(self._post_connect_sync(sess))
 
     async def _do_pair(self, addr: str, label: str, hint: str):
         """执行经典蓝牙配对（PC 侧自动确认，手环屏幕需点允许）。"""
@@ -1069,6 +1074,12 @@ class Service:
         self.patch(busyLabel=label)
         return await open_ble_session(
             addr, "auto", attempts=2, pair=pair, connect_timeout=18.0, on_disconnect=self._on_band_disconnect
+        )
+
+    async def _hr_broadcast_connect(self, addr: str = "", label: str = "正在扫描并连接 BLE 心率广播 (0x180D)…"):
+        self.patch(busyLabel=label)
+        return await open_hr_broadcast_session(
+            addr_hex=addr, scan_timeout=6.0, connect_timeout=15.0, on_disconnect=self._on_band_disconnect
         )
 
     async def _connect(self, repair: bool = False):
@@ -1099,13 +1110,24 @@ class Service:
         self._manual_disconnect = False
         self._cancel_reconnect_task()
 
+        transport = (self.state.get("settings") or {}).get("transport", "spp")
         addr = resolve_band_address()
+        if transport == "hr_broadcast":
+            try:
+                self.add_log("BLE 心率广播通道 (0x180D)：无需断开手机，正在扫描并订阅实时心率…")
+                sess = await self._hr_broadcast_connect(addr)
+                await self._after_connect(sess)
+                return
+            except Exception as e:  # noqa: BLE001
+                self.patch(busy=False, busyLabel="", source="cache")
+                self.add_log(f"BLE 心率广播连接失败：{type(e).__name__}: {str(e)[:180]}", "err")
+                return
+
         if not addr:
             self.patch(busy=False, busyLabel="", source="cache")
-            self.add_log("尚未配置手环 MAC 地址，请先在「设备 → 设备配置与蓝牙扫描」中扫描或填写蓝牙地址", "err")
+            self.add_log("尚未配置手环 MAC 地址，请先在「设备 → 设备配置与蓝牙扫描」中扫描或填写蓝牙地址（或切到「BLE 心率广播」通道直接扫描）", "err")
             return
 
-        transport = (self.state.get("settings") or {}).get("transport", "spp")
         from classic_pair import is_classic_paired, unpair_classic
         try:
             if transport == "ble":
@@ -1115,6 +1137,14 @@ class Service:
                 return
 
             paired = bool(await is_classic_paired(addr))
+            if transport == "auto" and not repair:
+                try:
+                    self.add_log("自动通道：优先检测 BLE 心率广播 (0x180D)…")
+                    sess = await self._hr_broadcast_connect(addr, label="自动通道：检测 BLE 心率广播…")
+                    await self._after_connect(sess)
+                    return
+                except Exception:
+                    pass
             if transport == "auto" and not paired and not repair:
                 self.add_log("自动通道：未检测到经典蓝牙配对，尝试 BLE V2 直连（手环 9 Active 等）…")
                 sess = await self._ble_connect(addr, pair=False)
@@ -1217,10 +1247,15 @@ class Service:
         if sess is None:
             return
         band = sess.band
+        is_hr_bcast = bool(getattr(band, "is_hr_broadcast", False))
         try:
-            await band._send_data(1, cmd_realtime(True), encrypted=True)
+            if not is_hr_bcast:
+                await band._send_data(1, cmd_realtime(True), encrypted=True)
             self.patch(streaming=True)
-            self.add_log("→ 实时统计流已开启（8/45），持续接收心率/步数/热量推送", "ok")
+            if is_hr_bcast:
+                self.add_log("→ BLE 心率广播已开启（0x180D / 0x2A37），持续接收秒级实时心率", "ok")
+            else:
+                self.add_log("→ 实时统计流已开启（8/45），持续接收心率/步数/热量推送", "ok")
             first_hr_logged = False
             while self.session is sess and not getattr(band, "_closed", False):
                 try:

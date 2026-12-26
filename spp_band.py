@@ -18,6 +18,23 @@ import hmac, hashlib
 
 V1_VERSION_REQ = bytes.fromhex("badcfe00c00300000000ef")  # 见 miband-hack v1VersionRequest()
 HEALTH = 8
+HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
+HR_MEASUREMENT_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
+BATTERY_LEVEL_UUID = "00002a19-0000-1000-8000-00805f9b34fb"
+
+
+def parse_hr_measurement(data: bytes | bytearray) -> int | None:
+    """解析标准 BLE Heart Rate Measurement (0x2A37) 特征值。"""
+    if len(data) < 2:
+        return None
+    flags = data[0]
+    if flags & 0x01:
+        if len(data) < 3:
+            return None
+        bpm = int.from_bytes(data[1:3], "little")
+    else:
+        bpm = data[1]
+    return bpm if 25 <= bpm <= 240 else None
 
 
 # ---------------------------------------------------------------- 命令构造
@@ -53,7 +70,10 @@ def cmd_find_watch(start: bool = True) -> bytes:
 
 
 def parse_realtime(cmd: dict) -> dict | None:
-    """解析 type=8 subtype=47 的 RealTimeStats：steps=1, calories=2, heartRate=4, standingHours=6。"""
+    """解析 type=8 subtype=47 的 RealTimeStats 或标准 BLE 心率广播事件。"""
+    if cmd.get("hr_broadcast"):
+        hr = cmd.get("heartRate")
+        return {"heartRate": hr} if hr else None
     if cmd.get("type") != HEALTH or cmd.get("subtype") != 47:
         return None
     h = _one(cmd.get("fields", {}), 10)
@@ -211,9 +231,81 @@ def _auth_key_record():
     return rec
 
 
+class HrBroadcastBand:
+    """标准 BLE 心率广播 (0x180D / 0x2A37) 轻会话：无需 Auth Key、无需断开手机连接。"""
+    is_hr_broadcast = True
+
+    def __init__(self, client, name: str = "BLE 心率广播", address: str = "", on_disconnect=None):
+        self.client = client
+        self.name = name or "BLE 心率广播"
+        self.address = address
+        self.realtime_q: asyncio.Queue = asyncio.Queue()
+        self._closed = False
+        self._on_disconnect = on_disconnect
+        self._disconnect_notified = False
+
+    def _notify_disconnect(self):
+        if self._disconnect_notified:
+            return
+        self._disconnect_notified = True
+        self._closed = True
+        cb = self._on_disconnect
+        if cb is not None:
+            try:
+                cb(self)
+            except Exception:
+                pass
+
+    def _on_hr_notify(self, _sender, data: bytearray):
+        bpm = parse_hr_measurement(data)
+        if bpm is not None:
+            self.realtime_q.put_nowait({
+                "type": HEALTH,
+                "subtype": 47,
+                "hr_broadcast": True,
+                "heartRate": bpm,
+            })
+
+    async def start(self):
+        await self.client.start_notify(HR_MEASUREMENT_UUID, self._on_hr_notify)
+        log.info("← 已订阅标准 BLE 心率广播 (0x180D / 0x2A37)")
+
+    async def _send_data(self, channel: int, body: bytes, encrypted: bool = False):
+        return None
+
+    async def get_battery_level(self) -> int | None:
+        try:
+            raw = await self.client.read_gatt_char(BATTERY_LEVEL_UUID)
+            if raw:
+                return int(raw[0])
+        except Exception:
+            pass
+        return None
+
+    async def get_info(self) -> dict:
+        res: dict = {"device": {"model": self.name, "firmware": "BLE 心率广播", "serial": ""}}
+        lvl = await self.get_battery_level()
+        if lvl is not None:
+            res["battery"] = {"level": lvl, "state": 0}
+        return res
+
+    async def close(self):
+        self._closed = True
+        if self.client is not None:
+            try:
+                await self.client.stop_notify(HR_MEASUREMENT_UUID)
+            except Exception:
+                pass
+            try:
+                if getattr(self.client, "is_connected", False):
+                    await self.client.disconnect()
+            except Exception:
+                pass
+
+
 class Session:
-    """一次已鉴权的 SPP 会话。"""
-    def __init__(self, band: SppBand, sock):
+    """一次已鉴权的 SPP / BLE V2 / BLE 心率广播会话。"""
+    def __init__(self, band, sock):
         self.band = band; self.sock = sock
 
     async def close(self):
@@ -223,6 +315,9 @@ class Session:
         return await self.band.get_info()
 
     async def get_battery(self) -> dict | None:
+        if getattr(self.band, "is_hr_broadcast", False):
+            lvl = await self.band.get_battery_level()
+            return {"level": lvl, "state": 0} if lvl is not None else None
         await self.band._send_data(1, cmd_system(1), encrypted=True)
         cmd = await self.band._wait_cmd(10.0, lambda c: c.get("type") == SYS and c.get("subtype") == 1)
         if cmd and cmd.get("system"):
@@ -231,14 +326,21 @@ class Session:
         return None
 
     async def find_band(self, start: bool = True):
+        if getattr(self.band, "is_hr_broadcast", False):
+            log.info("心率广播模式不支持查找手环指令")
+            return
         await self.band._send_data(1, cmd_find_watch(start), encrypted=True)
         log.info("→ find watch: %s", "START" if start else "STOP")
 
     async def sync_health(self, days: int = 7):
+        if getattr(self.band, "is_hr_broadcast", False):
+            return {"files": 0, "sleep": 0, "daily": 0}
         from health import sync_health
         return await sync_health(self.band, days=days, log_fn=log.info)
 
     async def sync_time(self, now: dt.datetime | None = None):
+        if getattr(self.band, "is_hr_broadcast", False):
+            return
         cmd = cmd_clock(now)
         log.info("→ set clock: %s", (now or dt.datetime.now().astimezone()).isoformat(timespec="seconds"))
         await self.band._send_data(1, cmd, encrypted=True)
@@ -378,6 +480,75 @@ async def open_ble_session(addr_hex: str = DEFAULT_ADDR, variant: str = "auto", 
         await band.close()
         raise RuntimeError("BLE_V2_AUTH_FAILED")
     return Session(band, client)
+
+
+async def open_hr_broadcast_session(
+    addr_hex: str = "",
+    scan_timeout: float = 6.0,
+    connect_timeout: float = 15.0,
+    on_disconnect=None,
+) -> Session:
+    """打开标准 BLE 心率广播 (0x180D / 0x2A37) 会话。
+    无需 Auth Key、无需断开手机连接：先扫描广播 0x180D 的设备，优先匹配指定 MAC。
+    """
+    from bleak import BleakClient, BleakScanner
+
+    target_norm = addr_hex.strip().replace("-", ":").upper() if addr_hex else ""
+    found_dev = None
+    found_name = ""
+
+    log.info("BLE 心率广播：正在扫描 0x180D 设备（%.0fs）…", scan_timeout)
+    try:
+        discovered = await BleakScanner.discover(timeout=scan_timeout, return_adv=True)
+        hr_candidates = []
+        for dev, adv in discovered.values():
+            uuids = [u.lower() for u in (adv.service_uuids or [])]
+            has_hr = any(u == HR_SERVICE_UUID or u.startswith("0000180d") for u in uuids)
+            if has_hr:
+                hr_candidates.append((dev, adv))
+        if hr_candidates:
+            # 优先匹配目标 MAC，其次信号最强的 0x180D 广播设备
+            hr_candidates.sort(
+                key=lambda item: (
+                    0 if target_norm and item[0].address.upper() == target_norm else 1,
+                    -(item[1].rssi if item[1].rssi is not None else -999),
+                )
+            )
+            found_dev, adv = hr_candidates[0]
+            found_name = adv.local_name or found_dev.name or found_dev.address
+            log.info("BLE 心率广播：命中 %r [%s] (rssi=%s)", found_name, found_dev.address, adv.rssi)
+    except Exception as e:
+        log.warning("BLE 心率广播扫描异常：%s %s", type(e).__name__, str(e)[:100])
+
+    target = found_dev or (target_norm if target_norm else None)
+    if target is None:
+        raise RuntimeError("未扫描到开启心率广播 (0x180D) 的手环：请确认手环已开启「心率广播」")
+
+    holder: dict[str, HrBroadcastBand | None] = {"band": None}
+
+    def _on_disc(_client):
+        b = holder["band"]
+        if b is not None and not b._closed:
+            log.info("BLE 心率广播连接已断开")
+            b._notify_disconnect()
+
+    client = BleakClient(target, timeout=connect_timeout, disconnected_callback=_on_disc)
+    await client.connect()
+    try:
+        hr_char = client.services.get_characteristic(HR_MEASUREMENT_UUID)
+        if hr_char is None:
+            raise RuntimeError("设备未提供标准心率特征 (0x2A37)，请确认手环已开启「心率广播」")
+        addr_str = getattr(found_dev, "address", None) or target_norm
+        band = HrBroadcastBand(client, name=found_name or "BLE 心率广播", address=addr_str, on_disconnect=on_disconnect)
+        holder["band"] = band
+        await band.start()
+        return Session(band, client)
+    except Exception:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        raise
 
 
 async def run_action(action: str = "info", variant: str = "nonce", seconds: float = 15.0, repair: bool = False, days: int = 7):

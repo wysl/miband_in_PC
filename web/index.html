@@ -479,9 +479,10 @@
       <article class="card form-card">
         <h3>偏好设置</h3>
         <div class="setting-row">
-          <div class="sr-text"><b>连接通道</b><small>手环 9/10/11 选 SPP；9 Active 选 BLE V2</small></div>
+          <div class="sr-text"><b>连接通道</b><small>心率广播支持不中断手机直连；9/10/11 选 SPP；9 Active 选 BLE V2</small></div>
           <select class="select-input" id="setTransport">
             <option value="spp">经典蓝牙 SPP</option>
+            <option value="hr_broadcast">BLE 心率广播 (0x180D · 不断手机)</option>
             <option value="ble">BLE V2 (9 Active)</option>
             <option value="auto">自动选择</option>
           </select>
