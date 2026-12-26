@@ -2,8 +2,8 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
 
-> 在 Windows 上通过 **蓝牙经典 SPP（RFCOMM）** 直连小米手环 9 / 10 / 11（Xiaomi Vela / Protobuf）的轻量本地伴侣应用。  
-> 实时心率步数监控 · 30 天云端与本地健康趋势 · Tauri 2 原生桌面窗口（含系统托盘）· 零外部前端依赖。
+> 在 Windows（及 **小米电视 / Android TV**）上通过 **蓝牙经典 SPP（RFCOMM）**、**BLE V2** 或 **标准 BLE 心率广播（`0x180D / 0x2A37`，不断开手机）** 连接小米手环 9 / 10 / 11 的轻量本地伴侣应用。  
+> 实时心率步数监控 · 30 天云端与本地健康趋势 · Tauri 2 桌面版 & 小米电视 TV APK · 零外部前端依赖。
 
 <p align="center">
   <img src="docs/screenshots/home.webp" width="235" alt="首页（实时心率动图）" />
@@ -23,7 +23,8 @@
 
 ## 核心特性
 
-- **蓝牙经典 SPP 直连与自动鉴权**：基于 WinRT RFCOMM，完整实现 V1 版本探测 → V2 帧协议 → `AUTH_VERIFY / AUTH_CONFIRM`（AES-CCM / AES-CTR / HKDF），默认 `auto` 自动适配 `nonce` 与 `device_id` 鉴权变体。
+- **蓝牙直连与 BLE 心率广播（不断开手机）**：支持 WinRT RFCOMM 经典蓝牙 SPP V2、BLE V2（`fe95`）自动鉴权，以及标准 **BLE 心率广播（`0x180D / 0x2A37`）**——在手环开启「心率广播」后，无需断开手机连接、无需 Auth Key 即可秒级接收实时心率。
+- **小米电视 / Android TV 原生大屏版（`android-tv/`）**：基于 Kotlin + Jetpack Compose 的 16:9 电视遥控器大屏伴侣，支持扫码登录小米账号同步 30 天趋势/运动、BLE 心率广播 / SPP / BLE V2 直连，以及看剧/健身时右上角常驻的迷你全局悬浮心率挂件（`● BPM`）。
 - **持续实时统计流、离线云端自动同步与游戏心率浮窗**：蓝牙连 PC 时优先走手环秒级实时流；手环连手机（PC 未连接）且已登录小米账号时，自动切入 **「云端」模式每 3 分钟轻量刷新** 今日心率/血氧/步数/热量与心率曲线；支持 **5% 透明底桌面心率浮窗**（置顶、鼠标穿透防误触、月白/黑底切换、心率区间变色）。
 - **首页 + 趋势页全维度健康看板**：
   - **首页**：中宋衬线问候语（点击可切换 **暖金** / **三圈青→蓝→紫→红光谱色环** 双主题与动态光晕）、实时心率曲线、**血氧 SpO2（均值+当前值）与睡眠并排双卡**。
@@ -146,6 +147,33 @@ python classic_pair.py --unpair    # 仅解除 Windows 经典蓝牙配对
 
 ---
 
+## 小米电视 / Android TV 版（`android-tv/`）
+
+仓库内包含独立的原生 Kotlin Android TV 客户端（已于 **小米电视 S85 Mini LED / Android 11** 实机验证）：
+
+- **16:9 电视遥控器大屏界面**：左侧导航栏（首页 / 趋势 / 运动 / 设备）与全页面 D-Pad 方向键焦点适配。
+- **电视端扫码登录小米账号**：在「设备」页直接生成二维码，手机扫码后自动获取手环 Auth Key、MAC 与近 30 天云端健康/睡眠/运动数据。
+- **BLE 心率广播直连（推荐，无需断开手机）**：在手环开启 **「心率广播」**，电视端保持通道为「自动」或「心率广播」并点击「蓝牙直连」，即可秒级订阅标准 `0x180D / 0x2A37` 实时心率（同时也支持 SPP V2 与 BLE V2）。
+- **全局迷你悬浮心率挂件**：支持在 B 站、看剧、健身等其他电视应用上层常驻显示精简心率胶囊（`● 104 BPM`，带心率区间色点、四角位置与暗夜/月白主题切换）；返回本应用前台时自动隐藏不遮挡界面，按返回键自动切入后台保活。
+
+### 安装到小米电视
+
+1. 从 Release 下载 **`MiBand-TV_*_android-tv.apk`**，通过 U 盘安装或使用 ADB 推送：
+   ```bash
+   adb connect <电视IP>:5555
+   adb install -r MiBand-TV_*_android-tv.apk
+   # 如电视系统设置中找不到悬浮窗权限入口，可直接用 ADB 授权：
+   adb shell appops set com.xiaomi.mibandtv SYSTEM_ALERT_WINDOW allow
+   ```
+2. 自行构建 TV APK（需 JDK 17 + Android SDK API 34 + Gradle 8.6）：
+   ```bash
+   cd android-tv
+   gradle assembleDebug
+   # 输出：android-tv/app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+---
+
 ## AI Agent / MCP 接入
 
 仓库内置零第三方依赖的 **Model Context Protocol (MCP)** 服务端（[mcp/miband_mcp.py](mcp/miband_mcp.py)），支持 Antigravity、Cursor、Claude Desktop、Gemini CLI、DSH 等任意 stdio MCP 客户端直接读取实时心率/血氧/睡眠/30 天趋势，并控制手环与桌面心率浮窗：
@@ -178,6 +206,7 @@ miband_in_PC/
 ├── mcp/                    # 零依赖 Agent MCP 服务端（stdio JSON-RPC 2.0）与接入文档
 ├── web/                    # 原生 HTML/CSS/JS 前端（零外部依赖）
 ├── src-tauri/              # Tauri 2 (Rust) 无边框桌面外壳：单实例锁、sidecar 托管、浮窗、系统托盘
+├── android-tv/             # 小米电视 / Android TV 原生 Kotlin 应用（Compose 大屏 UI + BLE 心率广播/SPP/BLE V2 + 全局悬浮心率）
 ├── scripts/build_sidecar.py# PyInstaller 构建 miband-core.exe 脚本
 └── start-ui.bat            # Windows 一键启动脚本
 ```
