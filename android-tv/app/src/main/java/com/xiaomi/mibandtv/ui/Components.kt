@@ -1,7 +1,13 @@
 package com.xiaomi.mibandtv.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,9 +46,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,21 +63,28 @@ import com.xiaomi.mibandtv.data.SleepRecord
 fun TvCard(
     modifier: Modifier = Modifier,
     accent: Color = TvColors.Gold,
+    padding: Dp = 18.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused && onClick != null) 1.02f else 1f, label = "cardScale")
-    val borderColor by animateColorAsState(
-        if (focused) accent else TvColors.BorderSubtle,
-        label = "cardBorder"
+    val scale by animateFloatAsState(
+        targetValue = if (focused && onClick != null) 1.022f else 1f,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        label = "cardScale"
     )
-    val bgColor by animateColorAsState(
-        if (focused) TvColors.BgCardFocused else TvColors.BgCard,
-        label = "cardBg"
-    )
+    val shape = RoundedCornerShape(22.dp)
+    val bgBrush = if (focused) {
+        Brush.verticalGradient(listOf(TvColors.BgCardFocused, TvColors.BgCard))
+    } else {
+        Brush.verticalGradient(listOf(TvColors.BgCardTop.copy(alpha = 0.88f), TvColors.BgCard.copy(alpha = 0.94f)))
+    }
+    val borderBrush = if (focused) {
+        Brush.linearGradient(listOf(accent, Color.White.copy(alpha = 0.7f), accent))
+    } else {
+        Brush.verticalGradient(listOf(TvColors.BorderLight, TvColors.BorderSubtle.copy(alpha = 0.35f)))
+    }
 
-    val shape = RoundedCornerShape(18.dp)
     val interactive = if (onClick != null) {
         Modifier
             .onFocusChanged { focused = it.isFocused }
@@ -79,10 +96,10 @@ fun TvCard(
         modifier = modifier
             .scale(scale)
             .clip(shape)
-            .background(bgColor)
-            .border(BorderStroke(if (focused) 2.dp else 1.dp, borderColor), shape)
+            .background(bgBrush)
+            .border(BorderStroke(if (focused) 2.dp else 1.dp, borderBrush), shape)
             .then(interactive)
-            .padding(18.dp),
+            .padding(padding),
         content = content
     )
 }
@@ -93,25 +110,38 @@ fun TvButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     accent: Color = TvColors.Gold,
+    icon: ImageVector? = null,
     selected: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    compact: Boolean = false
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "btnScale")
-    val bg = when {
-        !enabled -> Color(0xFF1A1F2B)
-        focused -> accent
-        selected -> accent.copy(alpha = 0.22f)
-        else -> TvColors.BgCard
-    }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.045f else 1f,
+        animationSpec = tween(140, easing = FastOutSlowInEasing),
+        label = "btnScale"
+    )
+    val bg by animateColorAsState(
+        targetValue = when {
+            !enabled -> Color(0xFF141925)
+            focused -> accent
+            selected -> accent.copy(alpha = 0.18f)
+            else -> Color(0xFF161D2C)
+        },
+        label = "btnBg"
+    )
     val fg = when {
         !enabled -> TvColors.TextMuted
-        focused -> Color(0xFF0E1117)
+        focused -> Color(0xFF0A0D14)
         selected -> accent
         else -> TvColors.TextPrimary
     }
-    val border = if (focused) Color.White else if (selected) accent else TvColors.BorderSubtle
-    val shape = RoundedCornerShape(12.dp)
+    val border = when {
+        focused -> Color.White.copy(alpha = 0.92f)
+        selected -> accent.copy(alpha = 0.75f)
+        else -> TvColors.BorderSubtle.copy(alpha = 0.7f)
+    }
+    val shape = RoundedCornerShape(14.dp)
 
     Surface(
         modifier = modifier
@@ -124,17 +154,111 @@ fun TvButton(
         shape = shape,
         border = BorderStroke(if (focused) 2.dp else 1.dp, border)
     ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 12.dp else 15.dp,
+                vertical = if (compact) 7.dp else 9.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(if (compact) 15.dp else 17.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+            }
             Text(
                 text = label,
                 color = fg,
-                fontSize = 13.sp,
+                fontSize = if (compact) 12.sp else 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+fun StatusPill(
+    text: String,
+    dotColor: Color,
+    pulsing: Boolean = false
+) {
+    val inf = rememberInfiniteTransition(label = "pulse")
+    val alpha by inf.animateFloat(
+        initialValue = if (pulsing) 0.35f else 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "dotAlpha"
+    )
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(dotColor.copy(alpha = 0.12f))
+            .border(1.dp, dotColor.copy(alpha = 0.35f), RoundedCornerShape(50))
+            .padding(horizontal = 11.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = alpha))
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = dotColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+fun ActivityRingGauge(
+    progress: Float,
+    color: Color,
+    secondaryColor: Color = TvColors.Orange,
+    size: Dp = 96.dp,
+    strokeWidth: Dp = 10.dp,
+    centerTop: String,
+    centerBottom: String
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(size)) {
+            val stroke = strokeWidth.toPx()
+            val inset = stroke / 2f
+            val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
+            val topLeft = Offset(inset, inset)
+
+            // Track
+            drawArc(
+                color = TvColors.BorderSubtle.copy(alpha = 0.55f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            // Glow + Sweep
+            if (clamped > 0f) {
+                drawArc(
+                    brush = Brush.sweepGradient(listOf(color, secondaryColor, color)),
+                    startAngle = -90f,
+                    sweepAngle = 360f * clamped,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(centerTop, color = TvColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(centerBottom, color = TvColors.TextMuted, fontSize = 10.sp)
         }
     }
 }
@@ -147,13 +271,21 @@ fun HrWaveformChart(
 ) {
     if (points.size < 2) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text("等待心率数据点…", color = TvColors.TextMuted, fontSize = 13.sp)
+            Text("等待心率波形数据…", color = TvColors.TextMuted, fontSize = 13.sp)
         }
         return
     }
     val minV = (points.minOf { it.bpm } - 8).coerceAtLeast(35)
     val maxV = (points.maxOf { it.bpm } + 8).coerceAtMost(210)
     val span = (maxV - minV).coerceAtLeast(15).toFloat()
+
+    val inf = rememberInfiniteTransition(label = "hrHead")
+    val haloRadius by inf.animateFloat(
+        initialValue = 8f,
+        targetValue = 16f,
+        animationSpec = infiniteRepeatable(tween(950, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "halo"
+    )
 
     Column(modifier = modifier) {
         Canvas(
@@ -164,57 +296,75 @@ fun HrWaveformChart(
             val w = size.width
             val h = size.height
             val stepX = w / (points.size - 1).coerceAtLeast(1)
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 8f), 0f)
 
-            // subtle horizontal grid lines
             for (i in 0..2) {
                 val y = h * i / 2f
                 drawLine(
-                    color = TvColors.BorderSubtle.copy(alpha = 0.55f),
+                    color = TvColors.BorderSubtle.copy(alpha = 0.5f),
                     start = Offset(0f, y),
                     end = Offset(w, y),
-                    strokeWidth = 1f
+                    strokeWidth = 1f,
+                    pathEffect = dash
                 )
             }
 
-            val linePath = Path()
-            val fillPath = Path()
-            points.forEachIndexed { idx, pt ->
-                val x = idx * stepX
-                val y = h - ((pt.bpm - minV) / span) * h
-                if (idx == 0) {
-                    linePath.moveTo(x, y)
-                    fillPath.moveTo(x, h)
-                    fillPath.lineTo(x, y)
-                } else {
-                    linePath.lineTo(x, y)
-                    fillPath.lineTo(x, y)
+            val coords = points.mapIndexed { idx, pt ->
+                Offset(idx * stepX, h - ((pt.bpm - minV) / span) * h)
+            }
+
+            val linePath = Path().apply {
+                moveTo(coords.first().x, coords.first().y)
+                for (i in 1 until coords.size) {
+                    val prev = coords[i - 1]
+                    val curr = coords[i]
+                    val midX = (prev.x + curr.x) / 2f
+                    cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
                 }
             }
-            fillPath.lineTo(w, h)
-            fillPath.close()
+            val fillPath = Path().apply {
+                addPath(linePath)
+                lineTo(coords.last().x, h)
+                lineTo(coords.first().x, h)
+                close()
+            }
 
             drawPath(
                 path = fillPath,
                 brush = Brush.verticalGradient(
-                    colors = listOf(lineColor.copy(alpha = 0.32f), Color.Transparent)
+                    colors = listOf(
+                        lineColor.copy(alpha = 0.34f),
+                        lineColor.copy(alpha = 0.08f),
+                        Color.Transparent
+                    )
                 )
             )
+            // Soft outer glow stroke
             drawPath(
                 path = linePath,
-                color = lineColor,
+                color = lineColor.copy(alpha = 0.25f),
+                style = Stroke(width = 8f, cap = StrokeCap.Round)
+            )
+            // Crisp main stroke
+            drawPath(
+                path = linePath,
+                brush = Brush.horizontalGradient(listOf(lineColor.copy(alpha = 0.85f), TvColors.HeartGlow, lineColor)),
                 style = Stroke(width = 3.2f, cap = StrokeCap.Round)
             )
 
-            val last = points.last()
-            val lx = (points.size - 1) * stepX
-            val ly = h - ((last.bpm - minV) / span) * h
-            drawCircle(color = lineColor.copy(alpha = 0.35f), radius = 10f, center = Offset(lx, ly))
-            drawCircle(color = lineColor, radius = 5f, center = Offset(lx, ly))
+            val last = coords.last()
+            drawCircle(color = lineColor.copy(alpha = 0.25f), radius = haloRadius, center = last)
+            drawCircle(color = Color.White, radius = 4.5f, center = last)
+            drawCircle(color = lineColor, radius = 3f, center = last)
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(points.first().time, color = TvColors.TextMuted, fontSize = 11.sp)
-            Text("区间 ${points.minOf { it.bpm }}–${points.maxOf { it.bpm }} BPM", color = TvColors.TextSecondary, fontSize = 11.sp)
+            Text(
+                "波段 ${points.minOf { it.bpm }}–${points.maxOf { it.bpm }} BPM",
+                color = TvColors.TextSecondary,
+                fontSize = 11.sp
+            )
             Text(points.last().time, color = TvColors.TextMuted, fontSize = 11.sp)
         }
     }
@@ -245,15 +395,17 @@ fun DailyBarChart(
             val h = size.height
             val count = items.size
             val slot = w / count
-            val barW = (slot * 0.56f).coerceIn(4f, 28f)
+            val barW = (slot * 0.54f).coerceIn(5f, 26f)
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
 
             if (goalLine != null && goalLine > 0) {
                 val gy = h - (goalLine / maxVal) * h
                 drawLine(
-                    color = TvColors.Gold.copy(alpha = 0.5f),
+                    color = TvColors.Gold.copy(alpha = 0.55f),
                     start = Offset(0f, gy),
                     end = Offset(w, gy),
-                    strokeWidth = 1.5f
+                    strokeWidth = 1.5f,
+                    pathEffect = dash
                 )
             }
 
@@ -261,18 +413,28 @@ fun DailyBarChart(
                 val bh = (v / maxVal) * h
                 val x = idx * slot + (slot - barW) / 2f
                 val y = h - bh
+                val isLast = idx == items.lastIndex
+                val brush = Brush.verticalGradient(
+                    colors = if (isLast) {
+                        listOf(barColor, barColor.copy(alpha = 0.55f))
+                    } else {
+                        listOf(barColor.copy(alpha = 0.72f), barColor.copy(alpha = 0.25f))
+                    },
+                    startY = y,
+                    endY = h
+                )
                 drawRoundRect(
-                    color = if (idx == items.lastIndex) barColor else barColor.copy(alpha = 0.65f),
+                    brush = brush,
                     topLeft = Offset(x, y),
-                    size = Size(barW, bh.coerceAtLeast(2f)),
-                    cornerRadius = CornerRadius(4f, 4f)
+                    size = Size(barW, bh.coerceAtLeast(3f)),
+                    cornerRadius = CornerRadius(6f, 6f)
                 )
             }
         }
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(items.first().first.takeLast(5), color = TvColors.TextMuted, fontSize = 11.sp)
-            Text("最高 ${items.maxOf { it.second }}", color = TvColors.TextSecondary, fontSize = 11.sp)
+            Text("峰值 ${items.maxOf { it.second }}", color = TvColors.TextSecondary, fontSize = 11.sp)
             Text(items.last().first.takeLast(5), color = TvColors.TextMuted, fontSize = 11.sp)
         }
     }
@@ -301,7 +463,7 @@ fun SleepStackedChart(
             val w = size.width
             val h = size.height
             val slot = w / recent.size
-            val barW = (slot * 0.5f).coerceIn(12f, 34f)
+            val barW = (slot * 0.48f).coerceIn(12f, 30f)
             recent.forEachIndexed { idx, r ->
                 val x = idx * slot + (slot - barW) / 2f
                 val deep = (r.deep ?: 0).toFloat()
@@ -311,7 +473,7 @@ fun SleepStackedChart(
                 val segs = listOf(
                     deep to Color(0xFF6366F1),
                     rem to Color(0xFF38BDF8),
-                    light to Color(0xFFA78BFA)
+                    light to Color(0xFFC084FC)
                 )
                 for ((mins, color) in segs) {
                     if (mins <= 0f) continue
@@ -321,7 +483,7 @@ fun SleepStackedChart(
                         color = color,
                         topLeft = Offset(x, curY),
                         size = Size(barW, sh),
-                        cornerRadius = CornerRadius(3f, 3f)
+                        cornerRadius = CornerRadius(4f, 4f)
                     )
                 }
             }
@@ -330,7 +492,7 @@ fun SleepStackedChart(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             LegendDot(Color(0xFF6366F1), "深睡")
             LegendDot(Color(0xFF38BDF8), "REM")
-            LegendDot(Color(0xFFA78BFA), "浅睡")
+            LegendDot(Color(0xFFC084FC), "浅睡")
         }
     }
 }
@@ -357,8 +519,8 @@ fun HrZonesBar(zones: HrZones, modifier: Modifier = Modifier) {
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(10.dp)
-            .clip(RoundedCornerShape(5.dp))
+            .height(8.dp)
+            .clip(RoundedCornerShape(4.dp))
     ) {
         var x = 0f
         for ((v, col) in segs) {

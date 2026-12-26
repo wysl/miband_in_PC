@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,13 +30,14 @@ fun TrendsScreen(state: UiState) {
     val avgSteps = slice.mapNotNull { it.steps }.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0
     val avgCal = slice.mapNotNull { it.activeCalories ?: it.calories }.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0
     val avgRhr = slice.mapNotNull { it.hrResting ?: it.hrAvg }.takeIf { it.isNotEmpty() }?.average()?.toInt()
+    val avgSleep = state.health.sleep.take(7).map { it.total }.takeIf { it.isNotEmpty() }?.average()?.toInt()
     val latestWeight = state.health.weight.lastOrNull()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 26.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -43,18 +45,25 @@ fun TrendsScreen(state: UiState) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text("健康趋势看板", color = TvColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("健康趋势看板", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "近 ${rangeDays} 天日均：%,d 步 · $avgCal 千卡 · 静息心率 ${avgRhr ?: "--"} BPM".format(avgSteps) +
-                        (latestWeight?.let { " · 体重 ${it.weight}kg" } ?: ""),
+                    text = "近 $rangeDays 天综合数据概览" + (latestWeight?.let { " · 最新体重 ${it.weight} kg" } ?: ""),
                     color = TvColors.TextSecondary,
                     fontSize = 13.sp
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvButton(label = "近 7 天", onClick = { rangeDays = 7 }, selected = rangeDays == 7, accent = TvColors.Gold)
-                TvButton(label = "近 30 天", onClick = { rangeDays = 30 }, selected = rangeDays == 30, accent = TvColors.Gold)
+                TvButton(label = "近 7 天", onClick = { rangeDays = 7 }, selected = rangeDays == 7, accent = TvColors.Gold, compact = true)
+                TvButton(label = "近 30 天", onClick = { rangeDays = 30 }, selected = rangeDays == 30, accent = TvColors.Gold, compact = true)
             }
+        }
+
+        // KPI Summary Strip
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            KpiMiniCard("日均步数", "%,d 步".format(avgSteps), TvColors.Gold, Modifier.weight(1f))
+            KpiMiniCard("日均消耗", "$avgCal kcal", TvColors.Orange, Modifier.weight(1f))
+            KpiMiniCard("静息/均心率", "${avgRhr ?: "--"} BPM", TvColors.HeartRed, Modifier.weight(1f))
+            KpiMiniCard("平均睡眠", avgSleep?.let { "${it / 60}h ${it % 60}m" } ?: "--", TvColors.Purple, Modifier.weight(1f))
         }
 
         // Row 1: Steps + Calories
@@ -64,11 +73,11 @@ fun TrendsScreen(state: UiState) {
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.Gold) {
+            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.Gold, padding = 18.dp) {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("每日步数", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("日均 %,d 步".format(avgSteps), color = TvColors.Gold, fontSize = 13.sp)
+                        Text("目标 ${state.settings.stepGoal}", color = TvColors.Gold, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(10.dp))
                     DailyBarChart(
@@ -80,11 +89,11 @@ fun TrendsScreen(state: UiState) {
                 }
             }
 
-            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.Orange) {
+            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.Orange, padding = 18.dp) {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("每日消耗热量", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("日均 $avgCal 千卡", color = TvColors.Orange, fontSize = 13.sp)
+                        Text("每日活动热量", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("日均 $avgCal kcal", color = TvColors.Orange, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(10.dp))
                     DailyBarChart(
@@ -103,11 +112,11 @@ fun TrendsScreen(state: UiState) {
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.HeartRed) {
+            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.HeartRed, padding = 18.dp) {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("静息 / 日均心率", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("均值 ${avgRhr ?: "--"} BPM", color = TvColors.HeartRed, fontSize = 13.sp)
+                        Text("均值 ${avgRhr ?: "--"} BPM", color = TvColors.HeartRed, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(10.dp))
                     DailyBarChart(
@@ -118,15 +127,14 @@ fun TrendsScreen(state: UiState) {
                 }
             }
 
-            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.Purple) {
+            TvCard(modifier = Modifier.weight(1f).fillMaxHeight(), accent = TvColors.Purple, padding = 18.dp) {
                 Column(Modifier.fillMaxSize()) {
-                    val avgSleep = state.health.sleep.take(7).map { it.total }.takeIf { it.isNotEmpty() }?.average()?.toInt()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("近 7 天睡眠结构", color = TvColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             avgSleep?.let { "平均 ${it / 60}h ${it % 60}m" } ?: "--",
                             color = TvColors.Purple,
-                            fontSize = 13.sp
+                            fontSize = 12.sp
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -136,6 +144,16 @@ fun TrendsScreen(state: UiState) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun KpiMiniCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+    TvCard(modifier = modifier, accent = accent, padding = 12.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = TvColors.TextMuted, fontSize = 11.sp)
+            Text(value, color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
