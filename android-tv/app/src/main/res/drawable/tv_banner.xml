@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#121620"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#1E2536"
+        android:pathData="M24,24h272a16,16 0,0 1,16 16v100a16,16 0,0 1,-16 16h-272a16,16 0,0 1,-16 -16v-100a16,16 0,0 1,16 -16z" />
+    <!-- Band silhouette -->
+    <path
+        android:fillColor="#E5B869"
+        android:pathData="M78,42 L106,42 A14,14 0 0,1 120,56 L120,124 A14,14 0 0,1 106,138 L78,138 A14,14 0 0,1 64,124 L64,56 A14,14 0 0,1 78,42 Z" />
+    <path
+        android:fillColor="#0D0F14"
+        android:pathData="M80,50 L104,50 A10,10 0 0,1 114,60 L114,120 A10,10 0 0,1 104,130 L80,130 A10,10 0 0,1 70,120 L70,60 A10,10 0 0,1 80,50 Z" />
+    <!-- Heartbeat line inside band -->
+    <path
+        android:pathData="M75,92 L83,92 L88,76 L94,106 L99,86 L103,92 L109,92"
+        android:strokeColor="#FF5A6E"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+    <!-- Accent bars right -->
+    <path
+        android:fillColor="#E5B869"
+        android:pathData="M148,68h118a4,4 0,0 1,0 8h-118a4,4 0,0 1,0 -8z" />
+    <path
+        android:fillColor="#5CE1E6"
+        android:pathData="M148,90h84a4,4 0,0 1,0 8h-84a4,4 0,0 1,0 -8z" />
+    <path
+        android:fillColor="#FF5A6E"
+        android:pathData="M148,112h60a4,4 0,0 1,0 8h-60a4,4 0,0 1,0 -8z" />
+</vector>

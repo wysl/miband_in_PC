@@ -1,4 +1,4 @@
-name: Build & Release Windows Desktop App
+name: Build & Release (Windows + Android TV)
 
 on:
   push:
@@ -87,11 +87,11 @@ jobs:
         shell: pwsh
         run: pnpm tauri build
 
-      - name: Package release artifacts
+      - name: Package Windows artifacts
         shell: pwsh
         run: |
           $ver = $env:VERSION
-          $out = "release_assets"
+          $out = "windows_assets"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
           # 1. NSIS Installer
@@ -109,15 +109,90 @@ jobs:
           Compress-Archive -Path "$portDir\*" -DestinationPath "$out\MiBand-PC_${ver}_x64-portable.zip" -Force
           Remove-Item -Recurse -Force $portDir
 
-          # 3. SHA256 checksums (materialize file list before creating SHA256SUMS.txt)
-          $artifactFiles = Get-ChildItem $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" }
-          $sums = $artifactFiles | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h  $($_.Name)"
-          }
-          $sums | Out-File -FilePath "$out\SHA256SUMS.txt" -Encoding ascii
-
           Get-ChildItem $out | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: windows_assets/
+
+  build-android-tv:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="v0.1.0"; fi
+          VER="${TAG#v}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+          echo "Building Android TV APK tag=$TAG version=$VER"
+          sed -i "s/versionName = \"[^\"]*\"/versionName = \"$VER\"/" android-tv/app/build.gradle.kts
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.6
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.6"
+
+      - name: Build Android TV APK
+        working-directory: android-tv
+        run: gradle assembleDebug --no-daemon
+
+      - name: Package Android TV APK
+        run: |
+          mkdir -p tv_assets
+          cp android-tv/app/build/outputs/apk/debug/app-debug.apk "tv_assets/MiBand-TV_${VERSION}_android-tv.apk"
+          ls -lh tv_assets/
+
+      - name: Upload Android TV artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-tv-assets
+          path: tv_assets/
+
+  release:
+    needs: [build-windows, build-android-tv]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release version
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="v0.1.0"; fi
+          VER="${TAG#v}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded_assets
+
+      - name: Assemble release assets & checksums
+        run: |
+          mkdir -p release_assets
+          cp downloaded_assets/windows-assets/* release_assets/
+          cp downloaded_assets/android-tv-assets/* release_assets/
+          (
+            cd release_assets
+            sha256sum MiBand-* > SHA256SUMS.txt
+          )
+          ls -lh release_assets/
+          cat release_assets/SHA256SUMS.txt
 
       - name: Generate release notes
         shell: pwsh
@@ -144,15 +219,20 @@ jobs:
             $notes += $commits
           }
           $notes += ""
-          $notes += "### 下载说明（Windows x64）"
+          $notes += "### 下载说明"
+          $notes += "#### Windows x64"
           $notes += "- **``MiBand-PC_${ver}_x64-setup.exe``**：安装版（推荐，当前用户安装无需管理员权限）"
           $notes += "- **``MiBand-PC_${ver}_x64-portable.zip``**：绿色便携版（解压运行 ``miband-pc.exe``）"
+          $notes += ""
+          $notes += "#### 小米电视 / Android TV"
+          $notes += "- **``MiBand-TV_${ver}_android-tv.apk``**：小米电视 / Android TV 专用安装包（支持遥控器导航、扫码登录云端同步、BLE 心率广播 ``0x180D`` / SPP / BLE V2 直连及全局悬浮心率挂件）"
+          $notes += ""
           $notes += "- **``SHA256SUMS.txt``**：文件完整性校验值"
           $notes += ""
-          $notes += "> 首次打开后，可在「设备 → 小米账号与云端同步」扫码登录（自动获取密钥与 30 天历史），或在「设备配置与蓝牙扫描」手动配置。"
+          $notes += "> 首次打开后，可在「设备 → 小米账号与云端同步」扫码登录（自动获取密钥与 30 天历史），或在手环开启「心率广播」实现不断开手机直连实时心率。"
 
-          ($notes -join "`n") | Out-File -FilePath "release_assets\RELEASE_NOTES.md" -Encoding utf8
-          Get-Content "release_assets\RELEASE_NOTES.md"
+          ($notes -join "`n") | Out-File -FilePath "release_assets/RELEASE_NOTES.md" -Encoding utf8
+          Get-Content "release_assets/RELEASE_NOTES.md"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -164,4 +244,5 @@ jobs:
           files: |
             release_assets/MiBand-PC_*_x64-setup.exe
             release_assets/MiBand-PC_*_x64-portable.zip
+            release_assets/MiBand-TV_*_android-tv.apk
             release_assets/SHA256SUMS.txt
