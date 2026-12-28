@@ -38,6 +38,9 @@
   let zoneRangeDays = 7;
   let expandedWorkoutMonth = null;
   let lastWorkoutsKey = "";
+  let selectedRelId = "";
+  let relViewMode = "today"; // today | trends
+  let lastRelKey = "";
   let stickySyncToast = false;
 
   function fmtClock(d) {
@@ -1025,6 +1028,197 @@
     });
   }
 
+  // ────────────────────────── relatives (Today view + 7-day Trends view)
+  function renderRelatives(health) {
+    const list = Array.isArray(health?.relatives) ? health.relatives : [];
+    const key = JSON.stringify([list.length, list.map((r) => [r.id, r.updatedAt]), selectedRelId, relViewMode]);
+    if (key === lastRelKey) return;
+    lastRelKey = key;
+
+    const toolbar = $("relToolbar"), emptyBox = $("relEmptyBox"), todayBox = $("relTodayBox"), trendsBox = $("relTrendsBox");
+    if (!toolbar || !emptyBox || !todayBox || !trendsBox) return;
+    if (!list.length) {
+      $("relSub").textContent = "查看亲友今日状态与近 7 天趋势";
+      toolbar.hidden = true;
+      emptyBox.hidden = false;
+      todayBox.hidden = true;
+      trendsBox.hidden = true;
+      return;
+    }
+
+    if (!selectedRelId || !list.some((r) => r.id === selectedRelId)) {
+      selectedRelId = list[0].id;
+    }
+    const rel = list.find((r) => r.id === selectedRelId) || list[0];
+    $("relSub").textContent = `共 ${list.length} 位亲友 · 当前查看：${rel.name}`;
+    toolbar.hidden = false;
+    emptyBox.hidden = true;
+
+    const picker = $("relPicker");
+    picker.innerHTML = list.map((r) =>
+      `<button class="rel-chip${r.id === rel.id ? " active" : ""}" data-rel-id="${escHtml(r.id)}" type="button">${escHtml(r.name)}</button>`
+    ).join("");
+    picker.querySelectorAll(".rel-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedRelId = btn.dataset.relId || "";
+        lastRelKey = "";
+        renderRelatives(state.health || {});
+      });
+    });
+
+    const isTrends = relViewMode === "trends";
+    todayBox.hidden = isTrends;
+    trendsBox.hidden = !isTrends;
+    const goal = Number(rel.stepGoal || 8000);
+    const today = rel.today || {};
+
+    if (!isTrends) {
+      // 1) Hero card
+      const steps = Number(today.steps || 0);
+      const p = Math.max(0, Math.min(1, steps / Math.max(1, goal)));
+      $("relHeroTitle").textContent = `${rel.name} · 今日活动`;
+      $("relHeroSync").textContent = `云端 · ${rel.todayKey ? rel.todayKey.slice(5) : ""}`;
+      const rRing = $("relStepsRing");
+      rRing.style.setProperty("--ring-base", "rgba(255, 255, 255, .09)");
+      rRing.style.setProperty("--ring-grad", "conic-gradient(from 0deg, #ffd180 0deg, #ffb15c 145deg, #ff7223 360deg)");
+      rRing.style.setProperty("--p", p.toFixed(4));
+      $("relStepsNum").textContent = fmt(steps);
+      $("relGoalNum").textContent = fmt(goal);
+      $("relStepsLeft").textContent = steps >= goal ? "今日目标已达成 ✓" : `还差 ${fmt(Math.max(0, goal - steps))} 步`;
+      const rBar = $("relHeroBar");
+      rBar.style.setProperty("--bar-grad", "linear-gradient(90deg, #ffd180 0%, #ff9f4a 45%, #ff6b1a 100%)");
+      rBar.style.width = `${(p * 100).toFixed(2)}%`;
+      $("relCalNum").textContent = fmt(today.activeCalories || 0);
+      const distM = Number(today.distance || (steps > 0 ? Math.round(steps * 0.68) : 0));
+      $("relDistNum").textContent = (distM / 1000).toFixed(1);
+      $("relIntNum").textContent = today.intensityMin != null ? fmt(today.intensityMin) : "--";
+
+      // 2) Heart Rate
+      const hr = rel.latestHr ?? today.hrAvg ?? null;
+      $("relHrNum").textContent = hr != null ? String(hr) : "--";
+      $("relHrRange").textContent = (today.hrMin && today.hrMax) ? `区间 ${today.hrMin}–${today.hrMax} bpm` : "今日心率";
+      const extraParts = [];
+      if (today.hrAvg) extraParts.push(`均值 ${today.hrAvg}`);
+      if (today.hrResting) extraParts.push(`静息 ${today.hrResting}`);
+      $("relHrExtra").textContent = extraParts.join(" · ");
+      $("relHrNote").textContent = hr != null
+        ? `云端记录${rel.latestHrTime ? ` · 最近测量 ${rel.latestHrTime}` : ""}`
+        : "今日暂无心率记录";
+
+      // 3) SpO2
+      const spo2 = today.spo2Avg ?? rel.sleep?.avg_spo2 ?? null;
+      const latestSpo2 = today.spo2Latest ?? null;
+      $("relSpo2").textContent = spo2 != null ? String(spo2) : "--";
+      if (latestSpo2 != null) {
+        $("relSpo2Cur").textContent = String(latestSpo2);
+        $("relSpo2CurPill").hidden = false;
+      } else {
+        $("relSpo2CurPill").hidden = true;
+      }
+      const dispS = latestSpo2 ?? spo2;
+      const sPin = $("relSpo2Pin"), sTag = $("relSpo2Tag");
+      if (dispS != null) {
+        const pct = Math.max(2, Math.min(98, ((dispS - 85) / 15) * 100));
+        sPin.style.left = `${pct.toFixed(1)}%`; sPin.hidden = false;
+        if (dispS >= 95) { sTag.textContent = "正常"; sTag.dataset.level = "ok"; }
+        else if (dispS >= 90) { sTag.textContent = "留意"; sTag.dataset.level = "warn"; }
+        else { sTag.textContent = "偏低"; sTag.dataset.level = "low"; }
+      } else {
+        sPin.hidden = true; sTag.textContent = "SpO2"; delete sTag.dataset.level;
+      }
+      $("relSpo2Range").textContent = (today.spo2Min != null && today.spo2Max != null) ? `区间 ${today.spo2Min}% – ${today.spo2Max}%` : (spo2 != null ? "夜间睡眠均值" : "暂无数据");
+      $("relSpo2Latest").textContent = latestSpo2 != null ? `最近测量 ${latestSpo2}%${today.spo2LatestTime ? " (" + today.spo2LatestTime + ")" : ""}` : "";
+
+      // 4) Sleep
+      const slp = rel.sleep;
+      const hasSlp = !!slp && Number(slp.total) > 0;
+      $("relSleepCard").dataset.state = hasSlp ? "has" : "empty";
+      if (!hasSlp) {
+        $("relSleepSub").textContent = "暂无记录";
+        $("relSleepTotal").textContent = "--";
+        $("relSleepTimes").textContent = "--:--–--:--";
+        $("relSleepBar").innerHTML = "";
+        $("relSleepLegend").innerHTML = "";
+      } else {
+        $("relSleepSub").textContent = slp.quality > 0 ? `评分 ${slp.quality}` : "夜间睡眠";
+        $("relSleepTotal").textContent = fmtMinutesShort(slp.total);
+        $("relSleepTimes").textContent = `${slp.startStr || "--:--"}–${slp.endStr || "--:--"}`;
+        const segs = ["deep", "light", "rem", "awake"].map((k) => ({ key: k, mins: Number(slp[k] || 0) })).filter((x) => x.mins > 0);
+        const totM = segs.reduce((a, b) => a + b.mins, 0) || 1;
+        $("relSleepBar").innerHTML = segs.map((x) => `<span style="width:${(x.mins / totM * 100).toFixed(2)}%;background:${SLEEP_COLORS[x.key]}"></span>`).join("");
+        $("relSleepLegend").innerHTML = ["deep", "light", "rem"].filter((k) => Number(slp[k] || 0) > 0).map((k) =>
+          `<span><i style="background:${SLEEP_COLORS[k]}"></i>${SLEEP_NAMES[k]} <b>${fmtMinutesShort(slp[k])}</b></span>`
+        ).join("");
+      }
+    } else {
+      // 7-day Trends
+      const daily = rel.daily || {};
+      const dates7 = Object.keys(daily).sort().slice(-7);
+      const reached = dates7.filter((d) => Number(daily[d]?.steps || 0) >= goal).length;
+      $("relSumGoalDays").textContent = dates7.length ? `${reached}/${dates7.length} 天` : "--";
+      $("relSumGoalSub").textContent = `目标 ${fmt(goal)} 步`;
+      const stepPts = dates7.map((d) => ({ date: d, val: Number(daily[d]?.steps || 0) })).filter((p) => p.val > 0);
+      const calPts = dates7.map((d) => ({ date: d, val: Number(daily[d]?.activeCalories || 0) })).filter((p) => p.val > 0);
+      $("relSumAvgSteps").textContent = stepPts.length ? fmt(Math.round(stepPts.reduce((a, p) => a + p.val, 0) / stepPts.length)) : "--";
+      $("relSumAvgCal").textContent = calPts.length ? `日均 ${fmt(Math.round(calPts.reduce((a, p) => a + p.val, 0) / calPts.length))} 千卡` : "近7天";
+      const slpList = (rel.sleepHistory || []).slice(0, 7);
+      const bedMins = slpList.filter((s) => s.startStr && Number(s.total || 0) >= 120).map((s) => {
+        const [hh, mm] = s.startStr.split(":").map(Number);
+        let m = hh * 60 + mm; if (m < 720) m += 1440; return m;
+      });
+      if (bedMins.length) {
+        const avgM = Math.round(bedMins.reduce((a, b) => a + b, 0) / bedMins.length) % 1440;
+        $("relSumBedtime").textContent = `${String(Math.floor(avgM / 60)).padStart(2, "0")}:${String(avgM % 60).padStart(2, "0")}`;
+        $("relSumBedSub").textContent = `近 ${bedMins.length} 晚主睡眠`;
+      } else {
+        $("relSumBedtime").textContent = "--:--";
+        $("relSumBedSub").textContent = "近7晚";
+      }
+
+      renderLineChart($("relStepsChart"), stepPts, { color: "#ff6b1a", fill: "rgba(255,107,26,.11)", goal, unit: " 步", fmtVal: (v) => (v >= 10000 ? (v / 1000).toFixed(1) + "k" : fmt(v)), emptyText: "近 7 天暂无步数数据" });
+      $("relStepsFoot").textContent = stepPts.length ? `最高 ${fmt(Math.max(...stepPts.map((p) => p.val)))} 步` : "";
+
+      renderLineChart($("relCalChart"), calPts, { color: "#e58a2e", fill: "rgba(229,138,46,.12)", unit: " 千卡", emptyText: "近 7 天暂无消耗数据" });
+      $("relCalFoot").textContent = calPts.length ? `最高 ${fmt(Math.max(...calPts.map((p) => p.val)))} 千卡` : "";
+
+      // Stacked 7d Sleep bars
+      const slpEl = $("relSleepChart");
+      const slpAsc = [...slpList].reverse();
+      if (!slpAsc.length) {
+        slpEl.innerHTML = `<div class="chart-empty">近 7 天暂无睡眠数据</div>`;
+        $("relSleepFoot").textContent = "";
+      } else {
+        const W = 360, H = 148, padL = 14, padR = 14, padT = 22, padB = 26;
+        const maxM = Math.max(480, ...slpAsc.map((s) => Number(s.total || 0)));
+        const slot = (W - padL - padR) / slpAsc.length;
+        const bw = Math.min(26, slot * 0.56);
+        let svg = "";
+        slpAsc.forEach((s, i) => {
+          const cx = padL + slot * (i + 0.5);
+          let y = H - padB;
+          const drawSeg = (mins, col) => {
+            if (!mins) return;
+            const h = (mins / maxM) * (H - padT - padB);
+            y -= h;
+            svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${col}"/>`;
+          };
+          drawSeg(Number(s.deep || 0), SLEEP_COLORS.deep);
+          drawSeg(Number(s.light || 0), SLEEP_COLORS.light);
+          drawSeg(Number(s.rem || 0), SLEEP_COLORS.rem);
+          svg += `<text x="${cx.toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#4b443d">${(Number(s.total || 0) / 60).toFixed(1)}h</text>`;
+          svg += `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="9.5" fill="#7c7064">${(s.dateStr || "").slice(5)}</text>`;
+        });
+        slpEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+        const avgS = Math.round(slpAsc.reduce((a, s) => a + Number(s.total || 0), 0) / slpAsc.length);
+        $("relSleepFoot").textContent = `近 ${slpAsc.length} 晚平均睡眠 ${fmtMinutesShort(avgS)}`;
+      }
+
+      const spo2Pts = dates7.map((d) => ({ date: d, val: Number(daily[d]?.spo2Avg || 0) })).filter((p) => p.val > 0);
+      renderLineChart($("relSpo2Chart"), spo2Pts, { color: "#0e9f8d", fill: "rgba(14,159,141,.11)", minFloor: 88, unit: "%", fmtVal: (v) => v + "%", emptyText: "近 7 天暂无血氧数据" });
+      $("relSpo2Foot").textContent = spo2Pts.length ? `7天均值 ${Math.round(spo2Pts.reduce((a, p) => a + p.val, 0) / spo2Pts.length)}%` : "";
+    }
+  }
+
   // ────────────────────────── render
   function render(s) {
     state = s;
@@ -1203,6 +1397,7 @@
     renderSleep(latestSlp);
     renderTrends(s.health || {}, goal);
     renderWorkouts(s.health || {});
+    renderRelatives(s.health || {});
 
     // buttons
     const c2 = $("btnConnect2");
@@ -1390,6 +1585,22 @@
     $("btnFindBand")?.addEventListener("click", () => post("/api/find-band", "已发送查找手环指令（手环将震动）", { start: true }));
     for (const id of ["btnHealthHome", "btnHealth2", "btnSleepRefresh", "btnTrendsSync"]) {
       $(id)?.addEventListener("click", syncHealth);
+    }
+    $("btnSyncRelatives")?.addEventListener("click", () => {
+      if (state.busy) { toast(state.busyLabel || "正在处理中，请稍候"); return; }
+      toast("正在同步亲友当日与近 7 天健康数据…", 0);
+      post("/api/sync-relatives");
+    });
+    const relSeg = $("relModeSeg");
+    if (relSeg) {
+      relSeg.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          relViewMode = btn.dataset.relMode === "trends" ? "trends" : "today";
+          relSeg.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+          lastRelKey = "";
+          renderRelatives(state.health || {});
+        });
+      });
     }
     const woBtn = $("woSyncBtn"), woWrap = $("woSyncWrap"), woMenu = $("woSyncMenu");
     if (woBtn && woWrap && woMenu) {
@@ -1597,7 +1808,8 @@
 
   function switchTab(name) {
     document.body.dataset.tab = name;
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+    const activeTab = name === "log" ? "device" : name;
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === activeTab));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === name));
     window.scrollTo({ top: 0, behavior: "instant" });
     if (name === "log") { logPinnedBottom = true; const box = $("logBox"); if (box) box.scrollTop = box.scrollHeight; }
@@ -1605,6 +1817,8 @@
 
   function bindTabs() {
     document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+    $("btnOpenLog")?.addEventListener("click", () => switchTab("log"));
+    $("btnLogBack")?.addEventListener("click", () => switchTab("device"));
     const box = $("logBox");
     if (box) box.addEventListener("scroll", () => {
       logPinnedBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;

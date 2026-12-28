@@ -1443,6 +1443,23 @@ class Service:
         finally:
             self.patch(busy=False, busyLabel="")
 
+    async def _sync_relatives(self):
+        if self.state["busy"]:
+            self.add_log("当前有操作在进行中，请稍候")
+            return
+        if _find_token_path() is None:
+            self.add_log("未登录小米账号，请先在「设备」页扫码登录", "warn")
+            return
+        self.patch(busy=True, busyLabel="正在同步亲友当日与近 7 天健康数据…")
+        try:
+            res = await health_mod.sync_cloud_relatives(days=7, log_fn=self.add_log)
+            self._refresh_health_state(source_if_offline="cloud")
+            self.add_log(f"亲友数据同步完成：共 {res.get('count', 0)} 位亲友", "ok")
+        except Exception as e:  # noqa: BLE001
+            self.add_log(f"亲友数据同步失败：{type(e).__name__}: {str(e)[:140]}", "err")
+        finally:
+            self.patch(busy=False, busyLabel="")
+
     async def _sync_time(self):
         if self.session is None:
             self.add_log("未连接手环，先点击“开始连接”", "warn")
@@ -1524,6 +1541,9 @@ class Service:
 
     def trigger_sync_workouts(self, scope: str = "month"):
         self.submit(self._sync_workouts(scope))
+
+    def trigger_sync_relatives(self):
+        self.submit(self._sync_relatives())
 
     def trigger_disconnect(self):
         self.submit(self._disconnect())
@@ -1683,6 +1703,8 @@ class Handler(BaseHTTPRequestHandler):
                 if scope not in ("month", "year", "past"):
                     scope = "month"
                 self.svc.trigger_sync_workouts(scope)
+            elif path == "/api/sync-relatives":
+                self.svc.trigger_sync_relatives()
             elif path == "/api/disconnect":
                 self.svc.trigger_disconnect()
             elif path == "/api/settings":

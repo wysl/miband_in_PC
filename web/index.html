@@ -389,6 +389,190 @@
       <div class="month-grid" id="workoutMonthGrid"></div>
     </section>
 
+    <!-- ═════════════ RELATIVES ═════════════ -->
+    <section class="view" id="view-relatives" data-view="relatives">
+      <div class="hello">
+        <div class="hello-meta">
+          <div>
+            <h1>亲友健康</h1>
+            <p id="relSub">查看亲友今日状态与近 7 天趋势</p>
+          </div>
+          <button class="status-pill wo-sync-btn" id="btnSyncRelatives" type="button" title="同步亲友今日与近 7 天健康数据">
+            <span>立即同步</span>
+            <svg viewBox="0 0 16 16" fill="none" style="width:12px;height:12px;opacity:.7" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.8v3.4h-3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="rel-toolbar" id="relToolbar" hidden>
+        <div class="rel-picker" id="relPicker"></div>
+        <div class="seg" id="relModeSeg" role="group" aria-label="亲友视图切换">
+          <button class="seg-btn active" data-rel-mode="today" type="button">今日</button>
+          <button class="seg-btn" data-rel-mode="trends" type="button">7天趋势</button>
+        </div>
+      </div>
+
+      <div id="relEmptyBox" class="m-empty">暂无亲友健康数据<br>点击右上角「立即同步」拉取亲友当日与近 7 天记录</div>
+
+      <!-- 亲友 · 当日视图（与本人首页同布局） -->
+      <div id="relTodayBox" hidden>
+        <article class="hero" data-theme="gold" id="relHero">
+          <div class="hero-head">
+            <span class="hero-title"><i></i> <span id="relHeroTitle">亲友今日活动</span></span>
+            <span class="hero-sync" id="relHeroSync">云端</span>
+          </div>
+          <div class="hero-main">
+            <div class="ring" id="relStepsRing" style="--p:0">
+              <div class="ring-clear"></div>
+              <div class="ring-in">
+                <span class="ring-num" id="relStepsNum">0</span>
+                <span class="ring-unit">步</span>
+              </div>
+            </div>
+            <div class="hero-side">
+              <div class="hero-kicker">DAILY STEPS</div>
+              <div class="hero-goal-btn" style="cursor:default">目标 <b id="relGoalNum">8,000</b> 步</div>
+              <div class="hero-left" id="relStepsLeft">还差 8,000 步</div>
+              <div class="hero-bar"><i id="relHeroBar" style="width:0%"></i></div>
+            </div>
+          </div>
+          <div class="hero-foot">
+            <div class="hf-item">
+              <span class="hf-lab"><i class="hf-dot d-cal"></i>活动消耗</span>
+              <span class="hf-val"><b id="relCalNum">0</b><small>千卡</small></span>
+            </div>
+            <div class="hf-item">
+              <span class="hf-lab"><i class="hf-dot d-dist"></i>步行距离</span>
+              <span class="hf-val"><b id="relDistNum">0.0</b><small>公里</small></span>
+            </div>
+            <div class="hf-item">
+              <span class="hf-lab"><i class="hf-dot d-int"></i>中高强度</span>
+              <span class="hf-val"><b id="relIntNum">--</b><small>分钟</small></span>
+            </div>
+          </div>
+        </article>
+
+        <section class="card hr-card" style="margin-top:12px">
+          <div class="card-head">
+            <div class="hr-head-left">
+              <span class="chip chip-coral"><i class="heart">♥</i> 心率</span>
+              <span class="hr-range" id="relHrRange">今日区间 --</span>
+            </div>
+            <span class="hr-when">云端</span>
+          </div>
+          <div class="hr-body">
+            <div class="hr-val"><span id="relHrNum">--</span><small>bpm</small></div>
+            <div class="rel-hr-extra" id="relHrExtra"></div>
+          </div>
+          <div class="hr-note" id="relHrNote">暂无今日心率</div>
+        </section>
+
+        <div class="duo-grid">
+          <section class="card spo2-card">
+            <div class="duo-top">
+              <span class="spo2-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2c-3.4 4.8-6 8.3-6 11.4a6 6 0 1 0 12 0c0-3.1-2.6-6.6-6-11.4Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="duo-title"><b>血氧</b><span id="relSpo2Sub">今日均值</span></div>
+              <span class="tag" id="relSpo2Tag">SpO2</span>
+            </div>
+            <div class="spo2-body">
+              <div class="spo2-val-row">
+                <div class="spo2-val"><span id="relSpo2">--</span><small>%</small></div>
+                <span class="spo2-cur" id="relSpo2CurPill" hidden>当前 <b id="relSpo2Cur">--</b>%</span>
+              </div>
+              <div class="spo2-scale-wrap">
+                <div class="spo2-scale" aria-hidden="true">
+                  <span class="sz sz-low"></span><span class="sz sz-warn"></span><span class="sz sz-ok"></span>
+                  <i class="spo2-pin" id="relSpo2Pin" hidden></i>
+                </div>
+                <div class="spo2-ticks"><span>85%</span><span>95%</span><span>100%</span></div>
+              </div>
+              <div class="spo2-foot">
+                <span id="relSpo2Range">区间 --</span>
+                <span id="relSpo2Latest"></span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card sleep-card" id="relSleepCard" data-state="empty">
+            <div class="duo-top">
+              <span class="sleep-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M19.5 14.6A8.2 8.2 0 0 1 9.4 4.5a8.2 8.2 0 1 0 10.1 10.1Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="duo-title"><b>睡眠</b><span id="relSleepSub">待同步</span></div>
+              <span class="tag">云端</span>
+            </div>
+            <div class="sleep-body">
+              <div class="sleep-row">
+                <div class="sleep-total"><span id="relSleepTotal">--</span></div>
+                <div class="sleep-times" id="relSleepTimes">--:--–--:--</div>
+              </div>
+              <div class="sleep-bar" id="relSleepBar" aria-hidden="true"></div>
+              <div class="sleep-legend" id="relSleepLegend"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- 亲友 · 近 7 天趋势视图 -->
+      <div id="relTrendsBox" hidden>
+        <div class="summary-strip">
+          <div class="sum-tile">
+            <span class="sum-lab">近7天达标</span>
+            <b class="sum-val" id="relSumGoalDays">--</b>
+            <small class="sum-sub" id="relSumGoalSub">目标 8,000 步</small>
+          </div>
+          <div class="sum-tile">
+            <span class="sum-lab">7天日均步数</span>
+            <b class="sum-val" id="relSumAvgSteps">--</b>
+            <small class="sum-sub" id="relSumAvgCal">日均消耗 --</small>
+          </div>
+          <div class="sum-tile">
+            <span class="sum-lab">平均入睡</span>
+            <b class="sum-val" id="relSumBedtime">--:--</b>
+            <small class="sum-sub" id="relSumBedSub">近7晚主睡眠</small>
+          </div>
+        </div>
+
+        <article class="card chart-card">
+          <div class="card-head">
+            <span class="chip chip-coral">近 7 天步数</span>
+            <span class="mini" id="relStepsMeta"></span>
+          </div>
+          <div class="chart-wrap" id="relStepsChart"></div>
+          <div class="chart-foot" id="relStepsFoot"></div>
+        </article>
+
+        <article class="card chart-card">
+          <div class="card-head">
+            <span class="chip chip-sand">近 7 天日消耗卡路里</span>
+            <span class="mini" id="relCalMeta"></span>
+          </div>
+          <div class="chart-wrap" id="relCalChart"></div>
+          <div class="chart-foot" id="relCalFoot"></div>
+        </article>
+
+        <article class="card chart-card">
+          <div class="card-head">
+            <span class="chip chip-mint">近 7 天睡眠</span>
+            <span class="mini">深睡 · 浅睡 · REM</span>
+          </div>
+          <div class="chart-wrap" id="relSleepChart"></div>
+          <div class="chart-foot" id="relSleepFoot"></div>
+        </article>
+
+        <article class="card chart-card">
+          <div class="card-head">
+            <span class="chip chip-mint">近 7 天血氧</span>
+            <span class="mini" id="relSpo2Meta"></span>
+          </div>
+          <div class="chart-wrap" id="relSpo2Chart"></div>
+          <div class="chart-foot" id="relSpo2Foot"></div>
+        </article>
+      </div>
+    </section>
+
     <!-- ═════════════ DEVICE ═════════════ -->
     <section class="view" id="view-device" data-view="device">
       <div class="hello">
@@ -548,13 +732,34 @@
           <p><strong>「开始连接」只负责直接重连</strong>：适用于已配对后蓝牙断开、离开范围回来，<strong>不会删除或修改配对</strong>。</p>
         </div>
       </details>
+
+      <button class="card log-entry-btn" id="btnOpenLog" type="button">
+        <span class="le-left">
+          <span class="le-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="4.5" y="3.5" width="15" height="17" rx="3" stroke="currentColor" stroke-width="1.9"/><path d="M8.3 8.6h7.4M8.3 12.4h7.4M8.3 16.2h4.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          </span>
+          <span class="le-text">
+            <b>运行日志</b>
+            <small>查看本地协议连接与同步记录</small>
+          </span>
+        </span>
+        <svg class="le-arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </section>
 
     <!-- ═════════════ LOG ═════════════ -->
     <section class="view" id="view-log" data-view="log">
       <div class="hello">
-        <h1>运行日志</h1>
-        <p>本地实时记录 · 仅保存在这台电脑</p>
+        <div class="hello-meta">
+          <div>
+            <h1>运行日志</h1>
+            <p>本地实时记录 · 仅保存在这台电脑</p>
+          </div>
+          <button class="status-pill wo-sync-btn" id="btnLogBack" type="button" title="返回设备页">
+            <svg viewBox="0 0 16 16" fill="none" style="width:12px;height:12px;opacity:.75" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>返回</span>
+          </button>
+        </div>
       </div>
       <article class="card log-card">
         <div class="log-head">
@@ -586,11 +791,11 @@
     <button class="tab" data-tab="workouts" type="button" title="运动记录" aria-label="运动记录">
       <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><circle cx="15" cy="5" r="2" stroke="currentColor" stroke-width="1.8"/><path d="M12.2 9 9.5 11.4l3 2.3-1.4 5.3M12.2 9l3.3 1.4 2.5-1.1M9.5 11.4 6 12.6M10.8 14.8 7 18.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
     </button>
+    <button class="tab" data-tab="relatives" type="button" title="亲友健康" aria-label="亲友健康">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8.2" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M3.8 18.5c.6-3.2 2.8-5 5.2-5s4.6 1.8 5.2 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16.2" cy="9.2" r="2.3" stroke="currentColor" stroke-width="1.7"/><path d="M15.4 13.8c2 .3 3.7 1.8 4.4 4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+    </button>
     <button class="tab" data-tab="device" type="button" title="设备" aria-label="设备">
       <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><rect x="7" y="5.2" width="10" height="13.6" rx="4" stroke="currentColor" stroke-width="1.9"/><path d="M9.6 5V2.8h4.8V5M9.6 19v2.2h4.8V19" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
-    </button>
-    <button class="tab" data-tab="log" type="button" title="日志" aria-label="日志">
-      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none"><rect x="4.5" y="3.5" width="15" height="17" rx="3" stroke="currentColor" stroke-width="1.9"/><path d="M8.3 8.6h7.4M8.3 12.4h7.4M8.3 16.2h4.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
     </button>
   </nav>
 

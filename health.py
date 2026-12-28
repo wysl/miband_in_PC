@@ -996,6 +996,191 @@ async def sync_cloud_workouts(scope: str = "month", log_fn=log.info) -> dict:
     return {"scope": scope, "label": label, "fetched": len(incoming), "total": len(merged)}
 
 
+async def sync_cloud_relatives(days: int = 7, log_fn=log.info) -> dict:
+    """同步小米账号下全部亲友的当日状态与近 7 天趋势（步数/热量/距离/中高强度/心率/血氧/睡眠/目标）。"""
+    root = STATE.parent.parent
+    src = root / "mi-fitness" / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    from mi_fitness import MiHealthClient
+
+    token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
+    client = MiHealthClient.from_token(token_path)
+    rels = await client.get_relatives()
+    if not rels:
+        log_fn("当前小米账号下暂无亲友记录", "warn")
+        return {"count": 0}
+
+    now_local = dt.datetime.now(CN)
+    today = now_local.date()
+    today_str = today.strftime("%Y-%m-%d")
+    span_days = max(7, min(14, int(days)))
+    start_day = today - dt.timedelta(days=span_days - 1)
+    start_ts = int(dt.datetime.combine(start_day, dt.time.min, CN).timestamp())
+    end_ts = int(dt.datetime.combine(today + dt.timedelta(days=1), dt.time.min, CN).timestamp()) - 1
+
+    out_list: list[dict] = []
+    for rel in rels:
+        d_rel = rel.model_dump() if hasattr(rel, "model_dump") else {}
+        uid = int(d_rel.get("relative_uid") or getattr(rel, "relative_uid", 0) or 0)
+        if not uid:
+            continue
+        note = str(d_rel.get("relative_note") or getattr(rel, "relative_note", "") or "").strip()
+        name = note or f"亲友 {str(uid)[-4:]}"
+
+        # 1) 每日目标
+        step_goal = 8000
+        try:
+            g = await client.get_goal(uid)
+            if g and getattr(g, "items", None):
+                for gi in g.items:
+                    if int(getattr(gi, "field", 0) or 0) == 1 and getattr(gi, "target_value", 0):
+                        step_goal = int(gi.target_value)
+                        break
+        except Exception:
+            pass
+
+        # 2) 近 7 天聚合指标
+        daily: dict[str, dict] = {}
+        for metric in ("steps", "calories", "spo2", "heart_rate", "intensity"):
+            try:
+                agg = await client.get_aggregated_data(uid, metric, start_ts, end_ts, limit=span_days + 5)
+            except Exception:
+                continue
+            for it in getattr(agg, "data_items", None) or []:
+                raw = getattr(it, "value", None)
+                if not raw:
+                    continue
+                try:
+                    v = json.loads(raw) if isinstance(raw, str) else raw
+                except Exception:
+                    continue
+                ts = int(getattr(it, "time", 0) or v.get("time") or 0)
+                if not ts:
+                    continue
+                d_str = _date(ts)
+                row = daily.setdefault(d_str, {"date": d_str, "origin": "cloud"})
+                if metric == "steps":
+                    if v.get("steps") is not None:
+                        row["steps"] = int(v["steps"])
+                    if v.get("distance") is not None:
+                        row["distance"] = int(v["distance"])
+                        row["distanceKm"] = round(int(v["distance"]) / 1000.0, 2)
+                    if v.get("calories") is not None and row.get("activeCalories") is None:
+                        row["activeCalories"] = int(v["calories"])
+                elif metric == "calories":
+                    if v.get("calories") is not None:
+                        row["activeCalories"] = int(v["calories"])
+                elif metric == "intensity":
+                    if v.get("duration") is not None:
+                        row["intensityMin"] = int(v["duration"])
+                    elif v.get("intensity") is not None:
+                        row["intensityMin"] = int(v["intensity"])
+                elif metric == "spo2":
+                    if v.get("avg_spo2") is not None:
+                        row["spo2Avg"] = int(v["avg_spo2"])
+                    if v.get("min_spo2") is not None:
+                        row["spo2Min"] = int(v["min_spo2"])
+                    if v.get("max_spo2") is not None:
+                        row["spo2Max"] = int(v["max_spo2"])
+                    ls = v.get("latest_spo2")
+                    if isinstance(ls, dict) and ls.get("spo2") is not None:
+                        row["spo2Latest"] = int(ls["spo2"])
+                        if ls.get("time"):
+                            row["spo2LatestTime"] = dt.datetime.fromtimestamp(int(ls["time"]), dt.timezone.utc).strftime("%H:%M")
+                elif metric == "heart_rate":
+                    if v.get("avg_hr") is not None:
+                        row["hrAvg"] = int(v["avg_hr"])
+                    if v.get("min_hr") is not None:
+                        row["hrMin"] = int(v["min_hr"])
+                    if v.get("max_hr") is not None:
+                        row["hrMax"] = int(v["max_hr"])
+                    if v.get("resting_hr") is not None:
+                        row["hrResting"] = int(v["resting_hr"])
+                    lhr = v.get("latest_hr")
+                    if isinstance(lhr, dict) and lhr.get("bpm") is not None:
+                        row["hrLatest"] = int(lhr["bpm"])
+                        if lhr.get("time"):
+                            row["hrLatestTime"] = dt.datetime.fromtimestamp(int(lhr["time"]), dt.timezone.utc).strftime("%H:%M")
+
+        # 3) 最新实时心率兜底
+        latest_hr = (daily.get(today_str) or {}).get("hrLatest")
+        latest_hr_time = (daily.get(today_str) or {}).get("hrLatestTime") or ""
+        try:
+            hr_obj = await client.get_heart_rate(uid)
+            if hr_obj and getattr(hr_obj, "bpm", None):
+                latest_hr = int(hr_obj.bpm)
+                ht = getattr(hr_obj, "time", None)
+                if ht:
+                    latest_hr_time = _time_str(int(ht))
+        except Exception:
+            pass
+
+        # 4) 近 7 晚睡眠
+        sleep_list: list[dict] = []
+        for i in range(7):
+            day = today - dt.timedelta(days=i)
+            try:
+                items = await client.get_sleep(uid, day)
+            except Exception:
+                continue
+            for it in items:
+                segs = getattr(it, "segment_details", None) or []
+                starts = [int(s.bedtime) for s in segs if getattr(s, "bedtime", None)]
+                ends = [int(s.wake_up_time) for s in segs if getattr(s, "wake_up_time", None)]
+                start = min(starts) if starts else int(getattr(it, "time", 0) or 0)
+                end = max(ends) if ends else None
+                if not end and segs:
+                    end = start + int(getattr(segs[0], "duration", 0) or 0) * 60
+                tot = int(getattr(it, "total_duration", None) or 0)
+                deep = int(getattr(it, "sleep_deep_duration", None) or 0)
+                light = int(getattr(it, "sleep_light_duration", None) or 0)
+                rem = int(getattr(it, "sleep_rem_duration", None) or 0)
+                awake = int(getattr(it, "sleep_awake_duration", None) or 0)
+                if tot or (deep + light + rem) > 0:
+                    sleep_list.append({
+                        "start": start, "end": end,
+                        "dateStr": _date(end or start),
+                        "startStr": _time_str(start),
+                        "endStr": _time_str(end),
+                        "total": tot or (deep + light + rem),
+                        "deep": deep, "light": light, "rem": rem, "awake": awake,
+                        "quality": getattr(it, "sleep_score", None),
+                        "avg_hr": getattr(it, "avg_hr", None),
+                        "avg_spo2": getattr(it, "avg_spo2", None),
+                        "origin": "cloud",
+                    })
+        sleep_list.sort(key=lambda e: int(e.get("end") or e.get("start") or 0), reverse=True)
+        # 按日期去重保留主睡眠
+        dedup_slp: list[dict] = []
+        seen_d: set[str] = set()
+        for e in sleep_list:
+            ds = e.get("dateStr") or ""
+            if ds and ds not in seen_d:
+                seen_d.add(ds)
+                dedup_slp.append(e)
+
+        out_list.append({
+            "id": f"r_{str(uid)[-6:]}",
+            "name": name,
+            "stepGoal": step_goal,
+            "todayKey": today_str,
+            "today": daily.get(today_str) or {},
+            "latestHr": latest_hr,
+            "latestHrTime": latest_hr_time,
+            "sleep": dedup_slp[0] if dedup_slp else None,
+            "sleepHistory": dedup_slp[:7],
+            "daily": daily,
+            "updatedAt": int(time.time()),
+        })
+
+    h = load_health()
+    h["relatives"] = out_list
+    save_health(h)
+    log_fn(f"亲友健康同步完成：共 {len(out_list)} 位亲友（当日 + 近 7 天趋势）")
+    return {"count": len(out_list), "names": [x["name"] for x in out_list]}
+
+
 async def sync_cloud_today() -> dict:
     """轻量云端今日刷新（仅拉今日 5 项并发，耗时约 0.3~0.7 秒）：
     用于手环未连 PC（连接在手机）时每分钟保持心率、血氧、步数、卡路里、中高强度实时更新。
@@ -1472,6 +1657,7 @@ def summary_for_ui() -> dict:
         "hourly24": hourly24,
         "weight": h.get("weight", []),
         "workouts": h.get("workouts", []),
+        "relatives": h.get("relatives", []),
         "cloudHrSeries": h.get("cloudHrSeries", []),
         "dates": dates[:35],
         "updatedAt": h.get("updatedAt"),
