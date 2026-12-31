@@ -74,7 +74,9 @@
       transition: color .2s ease;
     }
     .pill[data-zone="elevated"] .num { color: #ffba52; }
+    .pill[data-zone="elevated"] { border-color: rgba(255, 186, 82, 0.42); }
     .pill[data-zone="high"] .num { color: #ff6058; }
+    .pill[data-zone="high"] { border-color: rgba(255, 96, 88, 0.58); box-shadow: 0 0 12px -2px rgba(255, 70, 62, 0.35); }
     .pill[data-zone="high"] .heart.beat { animation-duration: 0.65s; }
     .unit { font-size: 11.5px; font-weight: 600; }
     .sub { font-size: 10px; margin-top: 3px; opacity: 0.85; font-variant-numeric: tabular-nums; }
@@ -139,7 +141,7 @@
         const hr = rt.heartRate;
         const has = typeof hr === "number" && hr > 10;
         $("hrNum").textContent = has ? String(hr) : "--";
-        $("pill").dataset.zone = !has ? "normal" : hr >= 130 ? "high" : hr >= 100 ? "elevated" : "normal";
+        $("pill").dataset.zone = !has ? "normal" : hr >= 150 ? "high" : hr >= 120 ? "elevated" : "normal";
         $("heartIcon").classList.toggle("beat", !!s.streaming && has);
         if (s.streaming && has) {
           $("hrSub").textContent = `实时 · ${rt.lastRealtimeAt || rt.hrTime || "推送中"}`;
@@ -152,9 +154,12 @@
         }
       }
 
+      const API_TOKEN = document.querySelector('meta[name="miband-token"]')?.content || "";
       async function post(path, body) {
         try {
-          await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+          const headers = { "Content-Type": "application/json" };
+          if (API_TOKEN) headers["X-MiBand-Token"] = API_TOKEN;
+          await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
         } catch (_) {}
       }
 

@@ -23,6 +23,7 @@ import os
 import pathlib
 import queue as queuelib
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -46,6 +47,7 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 from band import DEFAULT_ADDR  # noqa: E402
+import crypto_store  # noqa: E402
 import spp_band  # noqa: E402
 import health as health_mod  # noqa: E402
 from spp_band import cmd_realtime, parse_realtime, open_session, open_ble_session, open_hr_broadcast_session  # noqa: E402
@@ -174,7 +176,9 @@ def _read_cloud_meta() -> dict:
     if tp is None:
         return meta
     try:
-        data = json.loads(tp.read_text(encoding="utf-8"))
+        data = crypto_store.read_secret_json(tp)
+        if not isinstance(data, dict):
+            return meta
         uid = str(data.get("user_id") or data.get("userId") or "")
         if uid:
             meta["loggedIn"] = True
@@ -188,7 +192,7 @@ def _read_key_meta() -> dict:
     p = STATE / "band_key.json"
     try:
         if p.exists():
-            recs = json.loads(p.read_text(encoding="utf-8"))
+            recs = crypto_store.read_secret_json(p) or []
             rec = next((r for r in recs if isinstance(r, dict) and r.get("key") and str(r.get("model", "")).startswith("miwear")), None)
             if rec is None and recs:
                 rec = next((r for r in recs if isinstance(r, dict) and r.get("key")), None)
@@ -529,10 +533,14 @@ class Service:
             return False
         try:
             import urllib.request
+            hdrs = {"Content-Type": "application/json"}
+            ctl_tok = os.environ.get("MIBAND_TAURI_CTL_TOKEN", "").strip()
+            if ctl_tok:
+                hdrs["X-MiBand-Ctl-Token"] = ctl_tok
             req = urllib.request.Request(
                 f"{ctl}{path}",
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=hdrs,
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=2.0) as r:
@@ -591,7 +599,7 @@ class Service:
             recs = []
             try:
                 if kp.exists():
-                    recs = json.loads(kp.read_text(encoding="utf-8"))
+                    recs = crypto_store.read_secret_json(kp)
                     if not isinstance(recs, list):
                         recs = []
             except Exception:
@@ -608,7 +616,7 @@ class Service:
                 target["phone_id"] = phone_id
             if dev_name:
                 target["name"] = dev_name
-            kp.write_text(json.dumps(recs, ensure_ascii=False, indent=2), encoding="utf-8")
+            crypto_store.write_secret_json(kp, recs)
 
         new_addr = resolve_band_address()
         km = _read_key_meta()
@@ -707,15 +715,16 @@ class Service:
                     ROOT.mkdir(parents=True, exist_ok=True)
                     STATE.mkdir(parents=True, exist_ok=True)
                     token_dst = ROOT / "token.json"
-                    auth.save_token(token_dst)
-                    auth.save_token(STATE / "owner_token.json")
+                    tok_obj = json.loads(auth.token.model_dump_json())
+                    crypto_store.write_secret_json(token_dst, tok_obj)
+                    crypto_store.write_secret_json(STATE / "owner_token.json", tok_obj)
                     uid = str(getattr(auth.token, "user_id", "") or "")
                     self.add_log(f"小米账号登录成功（UID={uid[:3]}****{uid[-3:] if len(uid) > 6 else uid}）", "ok")
 
             # 自动拉取该账号下绑定的手环密钥与 MAC
             self._patch_cloud(qrState="syncing", qrHint="登录成功，正在自动读取手环密钥与云端历史…")
             try:
-                client = MiHealthClient.from_token(ROOT / "token.json")
+                client = crypto_store.open_mi_client(ROOT / "token.json")
                 resp = await client._request("POST", "/app/v1/source/get_source_list", params={"page_size": 50, "status": 1})
                 lst = ((resp.get("result") or {}).get("list")) or []
                 saved = []
@@ -745,7 +754,7 @@ class Service:
                         "phone_id": detail.get("phone_id") or detail.get("virtualAppID") or "",
                     })
                 if any(r.get("key") for r in saved):
-                    (STATE / "band_key.json").write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+                    crypto_store.write_secret_json(STATE / "band_key.json", saved)
                     if first_mac and not resolve_band_address():
                         cfg = _read_config()
                         cfg["address"] = first_mac
@@ -1574,17 +1583,54 @@ class _StateLogHandler(logging.Handler):
 
 class Handler(BaseHTTPRequestHandler):
     svc: Service = None  # set in main()
-    server_version = "MiBandPC/1.1"
+    api_token: str = ""  # set in main()
+    server_port: int = 8765  # set in main()
+    _update_cache: dict = {"ts": 0.0, "data": None}
+    server_version = "MiBandPC/1.2"
     protocol_version = "HTTP/1.1"
+    MAX_POST_BYTES = 1_048_576  # 1 MiB
 
     def log_message(self, fmt, *args):
         pass
+
+    def _allowed_hosts(self) -> set[str]:
+        p = self.server_port
+        return {f"127.0.0.1:{p}", f"localhost:{p}", "127.0.0.1", "localhost"}
+
+    def _check_host(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        return host in self._allowed_hosts()
+
+    def _check_write_auth(self) -> bool:
+        if not self._check_host():
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin:
+            p = self.server_port
+            if origin not in {f"http://127.0.0.1:{p}", f"http://localhost:{p}"}:
+                return False
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs and sfs not in ("same-origin", "none"):
+            return False
+        if self.api_token:
+            tok = (self.headers.get("X-MiBand-Token") or "").strip()
+            if not tok or not secrets.compare_digest(tok, self.api_token):
+                return False
+        return True
 
     def _send_bytes(self, body: bytes, ctype: str, status: int = 200, extra_headers: dict | None = None):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if ctype.startswith("text/html"):
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'",
+            )
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1594,12 +1640,57 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self._send_bytes(body, "application/json; charset=utf-8", status)
 
+    @staticmethod
+    def _parse_ver(v: str) -> tuple[int, ...]:
+        nums = re.findall(r"\d+", str(v or ""))
+        return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+    def _check_update(self, force: bool = False) -> dict:
+        now = time.time()
+        cur = str(self.svc.state.get("appVersion") or os.environ.get("MIBAND_APP_VERSION") or "0.1.16").lstrip("vV")
+        if not force and self._update_cache["data"] and (now - self._update_cache["ts"] < 1800):
+            return self._update_cache["data"]
+        import urllib.request
+        req = urllib.request.Request(
+            "https://api.github.com/repos/wysl/miband_in_PC/releases/latest",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"MiBandPC/{cur}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6.0) as r:
+                raw = json.loads(r.read().decode("utf-8", errors="replace"))
+            tag = str(raw.get("tag_name") or "").lstrip("vV")
+            url = str(raw.get("html_url") or "https://github.com/wysl/miband_in_PC/releases")
+            has_update = bool(tag) and self._parse_ver(tag) > self._parse_ver(cur)
+            res = {
+                "ok": True,
+                "current": cur,
+                "latest": tag or cur,
+                "hasUpdate": has_update,
+                "url": url,
+                "name": str(raw.get("name") or f"v{tag}"),
+                "publishedAt": str(raw.get("published_at") or ""),
+            }
+            self._update_cache["ts"] = now
+            self._update_cache["data"] = res
+            return res
+        except Exception as e:
+            return {"ok": False, "current": cur, "latest": cur, "hasUpdate": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
+
     def do_GET(self):
-        path = urlparse(self.path).path
+        if not self._check_host():
+            return self._json({"error": "forbidden host"}, 403)
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
         if path == "/api/events":
             return self._sse()
         if path == "/api/state":
             return self._send_bytes(self.svc.snapshot_bytes(), "application/json; charset=utf-8")
+        if path == "/api/check-update":
+            force = "force=1" in (parsed_url.query or "")
+            return self._json(self._check_update(force=force))
         if path == "/api/cloud/qr.png":
             png = self.svc.get_qr_png()
             if not png:
@@ -1629,11 +1720,15 @@ class Handler(BaseHTTPRequestHandler):
         if not fp.is_file():
             return self._json({"error": "not found"}, 404)
         ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
+        raw_bytes = fp.read_bytes()
         if fp.suffix == ".html":
             ctype = "text/html; charset=utf-8"
+            if self.api_token:
+                meta_tag = f'<meta name="miband-token" content="{self.api_token}">'.encode("utf-8")
+                raw_bytes = raw_bytes.replace(b"<head>", b"<head>\n  " + meta_tag, 1)
         elif fp.suffix in (".js", ".css"):
             ctype += "; charset=utf-8"
-        self._send_bytes(fp.read_bytes(), ctype)
+        self._send_bytes(raw_bytes, ctype)
 
     def _sse(self):
         """Server-Sent Events：状态一有变化就推送预编码快照；15 秒无变化时发注释心跳保活。"""
@@ -1666,8 +1761,15 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def do_POST(self):
+        if not self._check_write_auth():
+            return self._json({"ok": False, "error": "forbidden"}, 403)
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json({"ok": False, "error": "invalid content-length"}, 400)
+        if length < 0 or length > self.MAX_POST_BYTES:
+            return self._json({"ok": False, "error": "payload too large"}, 413)
         raw_body = b""
         if length:
             try:
@@ -1723,9 +1825,10 @@ class Handler(BaseHTTPRequestHandler):
                 url = str(body.get("url") or "").strip()
                 allowed = {
                     "https://github.com/wysl/miband_in_PC",
+                    "https://github.com/wysl/miband_in_PC/releases",
                     "https://github.com/the-shop/mitnc",
                 }
-                if url not in allowed:
+                if url not in allowed and not url.startswith("https://github.com/wysl/miband_in_PC/releases/"):
                     return self._json({"ok": False, "error": "url not allowed"}, 400)
                 import webbrowser
                 webbrowser.open(url)
@@ -1803,6 +1906,19 @@ def main():
     svc = Service()
     svc.start()
     Handler.svc = svc
+    Handler.server_port = args.port
+    api_token = os.environ.get("MIBAND_API_TOKEN", "").strip() or secrets.token_hex(24)
+    Handler.api_token = api_token
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        tok_file = STATE / "api_token.txt"
+        tok_file.write_text(api_token, encoding="utf-8")
+        try:
+            os.chmod(tok_file, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
     url = f"http://127.0.0.1:{args.port}/"
     try:
         import urllib.request

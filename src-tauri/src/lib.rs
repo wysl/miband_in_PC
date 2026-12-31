@@ -1,7 +1,9 @@
 //! Tauri 2 外壳：启动打包好的 Python sidecar（miband-core.exe），
 //! 等本地 HTTP/SSE 服务就绪后，用 WebView2 原生窗口加载现有网页界面。
 
+use std::collections::hash_map::RandomState;
 use std::fs::{self, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
@@ -97,13 +99,38 @@ fn free_port() -> u16 {
         .unwrap_or(8765)
 }
 
+fn generate_token() -> String {
+    let mut out = String::with_capacity(48);
+    for i in 0..3u64 {
+        let s = RandomState::new();
+        let mut h = s.build_hasher();
+        h.write_u64(i);
+        let v = h.finish();
+        out.push_str(&format!("{:016x}", v));
+    }
+    out
+}
+
+fn rotate_log_if_large(path: &Path) {
+    const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.len() > MAX_LOG_BYTES {
+            let old = path.with_extension("log.old");
+            let _ = fs::remove_file(&old);
+            let _ = fs::rename(path, &old);
+        }
+    }
+}
+
 fn append_log(dir: &Path, msg: &str) {
     let log_dir = dir.join("logs");
     let _ = fs::create_dir_all(&log_dir);
+    let log_file = log_dir.join("launcher.log");
+    rotate_log_if_large(&log_file);
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_dir.join("launcher.log"))
+        .open(&log_file)
     {
         let _ = writeln!(f, "{}", msg);
     }
@@ -180,14 +207,79 @@ fn notify_existing_instance(dir: &Path) {
     let Ok(port) = raw.trim().parse::<u16>() else {
         return;
     };
+    let ctl_tok = fs::read_to_string(dir.join("state").join("ctl_token.txt"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let Ok(addr) = format!("127.0.0.1:{}", port).parse::<SocketAddr>() else {
         return;
     };
     if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
-        let _ = stream.write_all(b"POST /window/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let req = format!(
+            "POST /window/show HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-MiBand-Ctl-Token: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            port, ctl_tok
+        );
+        let _ = stream.write_all(req.as_bytes());
         let _ = stream.flush();
     }
+}
+
+fn post_sidecar_api(port: u16, api_token: &str, path: &str, json_body: &str) {
+    let tok = api_token.to_string();
+    let p = path.to_string();
+    let body = json_body.to_string();
+    std::thread::spawn(move || {
+        let Ok(addr) = format!("127.0.0.1:{}", port).parse::<SocketAddr>() else {
+            return;
+        };
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(1200)) {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(1200)));
+            let req = format!(
+                "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nX-MiBand-Token: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                p, port, tok, body.len(), body
+            );
+            let _ = stream.write_all(req.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+}
+
+fn load_overlay_pos(app_handle: &tauri::AppHandle, dir: &Path) -> Option<(f64, f64)> {
+    let raw = fs::read_to_string(dir.join("state").join("overlay_pos.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let x = v.get("x")?.as_f64()?;
+    let y = v.get("y")?.as_f64()?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    // 校验坐标是否落在任意可用显示器可见范围内（防止拔掉副屏后浮窗跑丢）
+    if let Ok(monitors) = app_handle.available_monitors() {
+        if !monitors.is_empty() {
+            let visible = monitors.iter().any(|m| {
+                let s = m.scale_factor().max(0.5);
+                let mx = m.position().x as f64 / s;
+                let my = m.position().y as f64 / s;
+                let mw = m.size().width as f64 / s;
+                let mh = m.size().height as f64 / s;
+                x >= mx - 160.0 && x <= mx + mw - 40.0 && y >= my - 40.0 && y <= my + mh - 30.0
+            });
+            if !visible {
+                return None;
+            }
+        }
+    }
+    Some((x, y))
+}
+
+fn save_overlay_pos(dir: &Path, x: f64, y: f64) {
+    if !x.is_finite() || !y.is_finite() {
+        return;
+    }
+    let state_dir = dir.join("state");
+    let _ = fs::create_dir_all(&state_dir);
+    let body = format!("{{\"x\":{:.1},\"y\":{:.1}}}", x, y);
+    let _ = fs::write(state_dir.join("overlay_pos.json"), body);
 }
 
 /// 创建 Windows Job Object（KILL_ON_JOB_CLOSE），返回句柄数值。
@@ -285,17 +377,19 @@ fn apply_overlay_window(
             return;
         }
     };
-    let (pos_x, pos_y) = app_handle
-        .get_webview_window("main")
-        .and_then(|m| {
-            let scale = m.scale_factor().unwrap_or(1.0);
-            m.outer_position().ok().map(|p| {
-                let x = (p.x as f64 / scale) - 224.0;
-                let y = (p.y as f64 / scale) + 24.0;
-                (if x > 20.0 { x } else { 120.0 }, if y > 20.0 { y } else { 120.0 })
+    let (pos_x, pos_y) = load_overlay_pos(app_handle, dir).unwrap_or_else(|| {
+        app_handle
+            .get_webview_window("main")
+            .and_then(|m| {
+                let scale = m.scale_factor().unwrap_or(1.0);
+                m.outer_position().ok().map(|p| {
+                    let x = (p.x as f64 / scale) - 224.0;
+                    let y = (p.y as f64 / scale) + 24.0;
+                    (if x > 20.0 { x } else { 120.0 }, if y > 20.0 { y } else { 120.0 })
+                })
             })
-        })
-        .unwrap_or((120.0, 120.0));
+            .unwrap_or((120.0, 120.0))
+    });
 
     match WebviewWindowBuilder::new(app_handle, "overlay", WebviewUrl::External(parsed))
         .title("心率浮窗")
@@ -313,13 +407,21 @@ fn apply_overlay_window(
             if ct {
                 let _ = w.set_ignore_cursor_events(true);
             }
+            let dir_mv = dir.to_path_buf();
+            let w_mv = w.clone();
+            w.on_window_event(move |ev| {
+                if let WindowEvent::Moved(pos) = ev {
+                    let scale = w_mv.scale_factor().unwrap_or(1.0).max(0.5);
+                    save_overlay_pos(&dir_mv, pos.x as f64 / scale, pos.y as f64 / scale);
+                }
+            });
             append_log(dir, &format!("overlay created at ({:.0}, {:.0}) aot={} ct={}", pos_x, pos_y, top, ct));
         }
         Err(e) => append_log(dir, &format!("overlay build error: {}", e)),
     }
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, String)> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut data: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -360,18 +462,41 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
     let hdr_str = String::from_utf8_lossy(&data[..he]);
     let first_line = hdr_str.lines().next().unwrap_or("");
     let path = first_line.split_whitespace().nth(1).unwrap_or("").to_string();
+    let mut host = String::new();
+    let mut token = String::new();
+    for line in hdr_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("host") {
+                host = v.trim().to_ascii_lowercase();
+            } else if k.trim().eq_ignore_ascii_case("x-miband-ctl-token") {
+                token = v.trim().to_string();
+            }
+        }
+    }
     let body_end = (he + content_len).min(data.len());
     let body = String::from_utf8_lossy(&data[he..body_end]).trim().to_string();
-    Some((path, body))
+    Some((path, host, token, body))
 }
 
-fn spawn_control_server(listener: TcpListener, app_handle: tauri::AppHandle, dir: PathBuf, sidecar_port: u16) {
+fn spawn_control_server(
+    listener: TcpListener,
+    app_handle: tauri::AppHandle,
+    dir: PathBuf,
+    sidecar_port: u16,
+    ctl_token: String,
+) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let Some((path, body)) = read_http_request(&mut stream) else {
+            let Some((path, host, token, body)) = read_http_request(&mut stream) else {
                 continue;
             };
+            let host_ok = host.starts_with("127.0.0.1") || host.starts_with("localhost");
+            if !host_ok || token != ctl_token {
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden");
+                let _ = stream.flush();
+                continue;
+            }
             if path == "/overlay/drag" {
                 let h = app_handle.clone();
                 let _ = app_handle.run_on_main_thread(move || {
@@ -442,6 +567,8 @@ pub fn run() {
             let candidates = sidecar_candidates(app);
             let sidecar = candidates.iter().find(|p| p.is_file()).cloned();
             let port = free_port();
+            let ctl_token = generate_token();
+            let api_token = generate_token();
             let ctl_listener = TcpListener::bind("127.0.0.1:0").ok();
             let ctl_port = ctl_listener
                 .as_ref()
@@ -450,6 +577,7 @@ pub fn run() {
             if let Some(cp) = ctl_port {
                 let _ = fs::create_dir_all(dir.join("state"));
                 let _ = fs::write(dir.join("state").join("ctl_port.txt"), cp.to_string());
+                let _ = fs::write(dir.join("state").join("ctl_token.txt"), &ctl_token);
             }
             let mut running: Option<(Child, Option<isize>)> = None;
             let mut failure_reason = String::new();
@@ -457,20 +585,23 @@ pub fn run() {
             match sidecar {
                 Some(path) => {
                     append_log(&dir, &format!("sidecar={}; port={}", path.display(), port));
+                    let sidecar_log_path = dir.join("logs").join("sidecar.log");
+                    rotate_log_if_large(&sidecar_log_path);
                     let stdout_file = OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(dir.join("logs").join("sidecar.log"))
+                        .open(&sidecar_log_path)
                         .ok();
                     let stderr_file = OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(dir.join("logs").join("sidecar.log"))
+                        .open(&sidecar_log_path)
                         .ok();
                     let mut cmd = Command::new(&path);
                     cmd.args(["--no-browser", "--port", &port.to_string()]);
                     cmd.env("MIBAND_DATA_DIR", &dir);
                     cmd.env("MIBAND_APP_VERSION", env!("CARGO_PKG_VERSION"));
+                    cmd.env("MIBAND_API_TOKEN", &api_token);
                     cmd.env("PYTHONUTF8", "1");
                     cmd.env("PYTHONIOENCODING", "utf-8");
                     if let Ok(exe_path) = std::env::current_exe() {
@@ -478,6 +609,7 @@ pub fn run() {
                     }
                     if let Some(cp) = ctl_port {
                         cmd.env("MIBAND_TAURI_CTL", format!("http://127.0.0.1:{}", cp));
+                        cmd.env("MIBAND_TAURI_CTL_TOKEN", &ctl_token);
                     }
                     // 手环 MAC 地址：优先使用环境变量，其次读取数据目录下的 config.json
                     if std::env::var_os("MIBAND_ADDR").is_none() {
@@ -544,7 +676,7 @@ pub fn run() {
             let url = if let Some((child, job)) = running {
                 app.manage(SidecarState::new(child, job));
                 if let Some(listener) = ctl_listener {
-                    spawn_control_server(listener, app.handle().clone(), dir.clone(), port);
+                    spawn_control_server(listener, app.handle().clone(), dir.clone(), port, ctl_token.clone());
                 }
                 format!("http://127.0.0.1:{}/", port)
             } else {
@@ -592,13 +724,15 @@ pub fn run() {
                 }
             }
 
-            // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可切换浮窗/解锁穿透/显示主窗口/完全退出
+            // 系统托盘常驻：关闭窗口时隐藏到托盘，托盘左键唤起，右键可切换浮窗/解锁穿透/立即同步/显示主窗口/完全退出
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let overlay_item = MenuItem::with_id(app, "toggle_overlay", "显示/隐藏心率浮窗", true, None::<&str>)?;
             let unlock_item = MenuItem::with_id(app, "unlock_overlay", "解锁浮窗鼠标穿透", true, None::<&str>)?;
+            let sync_item = MenuItem::with_id(app, "sync_now", "立即同步健康数据", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &overlay_item, &unlock_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &overlay_item, &unlock_item, &sync_item, &quit_item])?;
             let sidecar_port_for_tray = port;
+            let api_token_for_tray = api_token.clone();
             let dir_for_tray = dir.clone();
             let mut tray_builder = TrayIconBuilder::new()
                 .tooltip("小米手环 PC 伴侣")
@@ -620,8 +754,15 @@ pub fn run() {
                             } else {
                                 let _ = w.show();
                             }
+                            post_sidecar_api(
+                                sidecar_port_for_tray,
+                                &api_token_for_tray,
+                                "/api/overlay",
+                                if visible { "{\"enabled\":false}" } else { "{\"enabled\":true}" },
+                            );
                         } else {
                             apply_overlay_window(app_handle, &dir_for_tray, sidecar_port_for_tray, Some(true), Some(true), Some(false));
+                            post_sidecar_api(sidecar_port_for_tray, &api_token_for_tray, "/api/overlay", "{\"enabled\":true}");
                         }
                     }
                     "unlock_overlay" => {
@@ -629,6 +770,10 @@ pub fn run() {
                             let _ = w.set_ignore_cursor_events(false);
                             let _ = w.show();
                         }
+                        post_sidecar_api(sidecar_port_for_tray, &api_token_for_tray, "/api/overlay", "{\"clickThrough\":false}");
+                    }
+                    "sync_now" => {
+                        post_sidecar_api(sidecar_port_for_tray, &api_token_for_tray, "/api/sync-health", "{\"days\":30}");
                     }
                     "quit" => {
                         if let Some(state) = app_handle.try_state::<SidecarState>() {

@@ -64,12 +64,29 @@ def _discover_api_urls() -> list[str]:
     return urls
 
 
+def _read_api_token() -> str:
+    env_tok = os.environ.get("MIBAND_API_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    try:
+        p = _data_dir() / "state" / "api_token.txt"
+        if p.is_file():
+            return p.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _http_json(method: str, path: str, body: dict | None = None, timeout: float = 8.0) -> dict[str, Any]:
     last_err: Exception | None = None
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/json"
+    if method.upper() == "POST":
+        tok = _read_api_token()
+        if tok:
+            headers["X-MiBand-Token"] = tok
 
     for base in _discover_api_urls():
         url = f"{base}{path}"
@@ -188,6 +205,29 @@ TOOLS: list[dict[str, Any]] = [
                     "minimum": 1,
                     "maximum": 200,
                     "default": 50,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "miband_get_relatives",
+        "description": (
+            "Get Xiaomi Cloud shared relatives' health data: each relative's today summary "
+            "(steps, goal, calories, distance, intensity, heart rate, SpO2 avg/latest, last night's sleep) "
+            "and 7-day daily/sleep trends. Optionally trigger a fresh cloud sync first."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Optional substring filter on relative name/nickname.",
+                },
+                "sync": {
+                    "type": "boolean",
+                    "description": "If true, trigger a fresh cloud relatives sync before reading (default false).",
+                    "default": False,
                 },
             },
             "additionalProperties": False,
@@ -405,6 +445,34 @@ def _handle_tool(name: str, args: dict[str, Any]) -> Any:
             "totalMatched": len(workouts),
             "months": [by_month[k] for k in sorted(by_month.keys(), reverse=True)],
             "workouts": workouts[:limit],
+            "updatedAt": h.get("updatedAt"),
+        }
+
+    if name == "miband_get_relatives":
+        sync_triggered = False
+        if bool(args.get("sync", False)):
+            try:
+                _http_json("POST", "/api/sync-relatives", {})
+                sync_triggered = True
+            except Exception:
+                pass
+        try:
+            st = _http_json("GET", "/api/state")
+            h = st.get("health") or {}
+            online = True
+        except ConnectionError:
+            cache = _read_local_cache()
+            h = cache.get("health") or {}
+            online = False
+        rels = list(h.get("relatives") or [])
+        name_f = str(args.get("name") or "").strip().lower()
+        if name_f:
+            rels = [r for r in rels if name_f in str(r.get("name") or "").lower()]
+        return {
+            "online": online,
+            "syncTriggered": sync_triggered,
+            "count": len(rels),
+            "relatives": rels,
             "updatedAt": h.get("updatedAt"),
         }
 

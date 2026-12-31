@@ -415,7 +415,8 @@ class Band:
 
 
 async def run_info(addr: str, variant: str = "auto", companion: str = "auto"):
-    recs = json.loads((STATE / "band_key.json").read_text(encoding="utf-8")) if (STATE / "band_key.json").exists() else []
+    from crypto_store import read_secret_json
+    recs = read_secret_json(STATE / "band_key.json") or []
     rec = None
     for r in recs:
         if r.get("key") and (not r.get("mac") or r["mac"].upper().replace(":", "") in addr.upper().replace(":", "").replace("-", "")):

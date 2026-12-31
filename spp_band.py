@@ -224,7 +224,8 @@ async def open_spp(addr_hex: str, attempts: int = 3, delay: float = 1.5, timeout
 
 
 def _auth_key_record():
-    recs = json.loads((STATE / "band_key.json").read_text(encoding="utf-8"))
+    from crypto_store import read_secret_json
+    recs = read_secret_json(STATE / "band_key.json") or []
     rec = next((r for r in recs if r.get("key") and str(r.get("model", "")).startswith("miwear")), None)
     if rec is None:
         rec = next((r for r in recs if r.get("key") and len(str(r.get("key")).strip()) == 32), None)

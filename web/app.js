@@ -2,6 +2,13 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  const API_TOKEN = document.querySelector('meta[name="miband-token"]')?.content || "";
+  const apiHeaders = (json = true) => {
+    const h = {};
+    if (json) h["Content-Type"] = "application/json";
+    if (API_TOKEN) h["X-MiBand-Token"] = API_TOKEN;
+    return h;
+  };
   const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
   const escHtml = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
 
@@ -37,10 +44,13 @@
   let spo2RangeDays = 7;
   let zoneRangeDays = 7;
   let expandedWorkoutMonth = null;
+  let workoutKindFilter = "all";
   let lastWorkoutsKey = "";
   let selectedRelId = "";
   let relViewMode = "today"; // today | trends
   let lastRelKey = "";
+  let lastRelAutoSyncAt = 0;
+  let latestUpdateInfo = null;
   let stickySyncToast = false;
 
   function fmtClock(d) {
@@ -880,19 +890,60 @@
     return ms.slice(0, 6);
   }
 
+  const WORKOUT_KIND_LABELS = {
+    run: "跑步", walk: "健走", bike: "骑行", swim: "游泳",
+    rope: "跳绳", gym: "健身", yoga: "瑜伽", ball: "球类",
+    hike: "登山", dance: "舞蹈", other: "其他",
+  };
+
   function renderWorkouts(health) {
-    const grid = $("workoutMonthGrid");
+    const grid = $("workoutMonthGrid"), fBar = $("woFilterBar"), sBar = $("woSummaryBar");
     if (!grid) return;
-    const list = Array.isArray(health?.workouts) ? health.workouts : [];
-    const key = JSON.stringify([list.length, list[0]?.id, expandedWorkoutMonth]);
+    const allList = Array.isArray(health?.workouts) ? health.workouts : [];
+    const key = JSON.stringify([allList.length, allList[0]?.id, expandedWorkoutMonth, workoutKindFilter]);
     if (key === lastWorkoutsKey) return;
     lastWorkoutsKey = key;
 
-    if (!list.length) {
+    if (!allList.length) {
+      if (fBar) fBar.hidden = true;
+      if (sBar) sBar.hidden = true;
       $("workoutsSub").textContent = "按月份浏览运动与训练详情";
-      grid.innerHTML = `<div class="m-empty">暂无云端运动记录<br>点击右上角「立即同步」拉取近 12 个月运动与训练数据</div>`;
+      grid.innerHTML = `<div class="m-empty">暂无云端运动记录<br>点击右上角「同步」拉取运动与训练数据</div>`;
       return;
     }
+
+    // 运动类型筛选胶囊
+    const kindCounts = new Map();
+    for (const w of allList) {
+      const k = sportMeta(w).kind || "other";
+      kindCounts.set(k, (kindCounts.get(k) || 0) + 1);
+    }
+    if (workoutKindFilter !== "all" && !kindCounts.has(workoutKindFilter)) {
+      workoutKindFilter = "all";
+    }
+    if (fBar) {
+      const kinds = Array.from(kindCounts.entries()).sort((a, b) => b[1] - a[1]);
+      if (kinds.length > 1) {
+        fBar.hidden = false;
+        fBar.innerHTML = [
+          `<button class="wo-f-pill${workoutKindFilter === "all" ? " active" : ""}" data-kind="all" type="button">全部 (${allList.length})</button>`,
+          ...kinds.map(([k, cnt]) =>
+            `<button class="wo-f-pill${workoutKindFilter === k ? " active" : ""}" data-kind="${k}" type="button">${WORKOUT_KIND_LABELS[k] || "其他"} (${cnt})</button>`
+          ),
+        ].join("");
+        fBar.querySelectorAll(".wo-f-pill").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            workoutKindFilter = btn.dataset.kind || "all";
+            lastWorkoutsKey = "";
+            renderWorkouts(state.health || {});
+          });
+        });
+      } else {
+        fBar.hidden = true;
+      }
+    }
+
+    const list = workoutKindFilter === "all" ? allList : allList.filter((w) => (sportMeta(w).kind || "other") === workoutKindFilter);
 
     const byMonth = new Map();
     for (const w of list) {
@@ -905,6 +956,23 @@
     if (expandedWorkoutMonth && !byMonth.has(expandedWorkoutMonth)) {
       expandedWorkoutMonth = null;
     }
+
+    // 汇总条（展开某月时统计该月，否则统计当前筛选全部）
+    const sumScope = expandedWorkoutMonth ? (byMonth.get(expandedWorkoutMonth) || []) : list;
+    if (sBar) {
+      const sumDur = sumScope.reduce((a, w) => a + Number(w.duration || 0), 0);
+      const sumCal = sumScope.reduce((a, w) => a + Number(w.calories || 0), 0);
+      const sumDistM = sumScope.reduce((a, w) => a + Number(w.distance || 0), 0);
+      const scopeTag = expandedWorkoutMonth ? `${expandedWorkoutMonth.slice(5).replace(/^0/, "")}月` : "累计";
+      sBar.hidden = false;
+      sBar.innerHTML = `
+        <div class="wo-sum-item"><small>${scopeTag}次数</small><b>${fmt(sumScope.length)}<em>次</em></b></div>
+        <div class="wo-sum-item"><small>总时长</small><b>${(sumDur / 3600).toFixed(1)}<em>小时</em></b></div>
+        <div class="wo-sum-item"><small>总消耗</small><b>${fmt(sumCal)}<em>千卡</em></b></div>
+        <div class="wo-sum-item"><small>总里程</small><b>${(sumDistM / 1000).toFixed(1)}<em>公里</em></b></div>
+      `;
+    }
+
     $("workoutsSub").textContent = `共 ${months.length} 个有运动月份 · ${list.length} 次记录`;
 
     const renderTile = (ym, items, isExpanded) => {
@@ -1531,7 +1599,7 @@
 
   async function post(path, okMsg, bodyObj = {}) {
     try {
-      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bodyObj) });
+      const r = await fetch(path, { method: "POST", headers: apiHeaders(true), body: JSON.stringify(bodyObj) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
       if (okMsg) toast(okMsg);
@@ -1540,6 +1608,53 @@
     } catch (e) {
       toast(`操作失败：${e.message || e}`, 3200);
       return null;
+    }
+  }
+
+  function openExternalUrl(url) {
+    if (!url) return;
+    if (state.tauriDesktop) {
+      fetch("/api/open-url", { method: "POST", headers: apiHeaders(true), body: JSON.stringify({ url }) }).catch(() => {});
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async function checkAppUpdate(interactive = false) {
+    const badge = $("updBadge"), sub = $("updSub"), dot = $("verUpdDot");
+    if (interactive && badge) badge.textContent = "检查中…";
+    try {
+      const r = await fetch(`/api/check-update${interactive ? "?force=1" : ""}`, { cache: "no-store" });
+      const j = await r.json();
+      latestUpdateInfo = j;
+      if (!j.ok) {
+        if (interactive) {
+          if (badge) badge.textContent = "检查失败";
+          toast("检查更新失败，请稍后重试");
+        }
+        return;
+      }
+      if (j.hasUpdate) {
+        if (dot) dot.hidden = false;
+        if (badge) { badge.textContent = `新版本 v${j.latest}`; badge.classList.add("has-new"); }
+        if (sub) sub.textContent = `当前 v${j.current} → 可更新至 v${j.latest}（点击前往下载）`;
+        const verEl = $("appVer");
+        if (verEl && j.url) { verEl.href = j.url; verEl.title = `发现新版本 v${j.latest}，点击前往下载`; }
+        if (interactive) {
+          toast(`发现新版本 v${j.latest}，正在打开发布页…`, 3000);
+          openExternalUrl(j.url || "https://github.com/wysl/miband_in_PC/releases");
+        }
+      } else {
+        if (dot) dot.hidden = true;
+        if (badge) { badge.textContent = `v${j.current} 最新`; badge.classList.remove("has-new"); }
+        if (sub) sub.textContent = `已是最新版本（v${j.current}）`;
+        if (interactive) toast(`当前已是最新版本 v${j.current}`);
+      }
+    } catch (_) {
+      if (interactive) {
+        if (badge) badge.textContent = "重试";
+        toast("检查更新失败，请检查网络连接");
+      }
     }
   }
 
@@ -1813,12 +1928,28 @@
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === name));
     window.scrollTo({ top: 0, behavior: "instant" });
     if (name === "log") { logPinnedBottom = true; const box = $("logBox"); if (box) box.scrollTop = box.scrollHeight; }
+    if (name === "relatives" && state.cloud?.loggedIn && !state.busy) {
+      const rels = Array.isArray(state.health?.relatives) ? state.health.relatives : [];
+      const newestTs = rels.reduce((m, r) => Math.max(m, Number(r.updatedAt || 0)), 0);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if ((newestTs === 0 || nowSec - newestTs > 600) && (nowSec - lastRelAutoSyncAt > 60)) {
+        lastRelAutoSyncAt = nowSec;
+        post("/api/sync-relatives");
+      }
+    }
   }
 
   function bindTabs() {
     document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
     $("btnOpenLog")?.addEventListener("click", () => switchTab("log"));
     $("btnLogBack")?.addEventListener("click", () => switchTab("device"));
+    $("btnCheckUpdate")?.addEventListener("click", () => {
+      if (latestUpdateInfo?.hasUpdate && latestUpdateInfo.url) {
+        openExternalUrl(latestUpdateInfo.url);
+      } else {
+        checkAppUpdate(true);
+      }
+    });
     const box = $("logBox");
     if (box) box.addEventListener("scroll", () => {
       logPinnedBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
@@ -1866,25 +1997,21 @@
       if (e.button !== 0 || !state.tauriDesktop) return;
       if (e.target.closest("button, a, input, select, textarea, [role='button'], .status-wrap, .greet-wrap, .wo-sync-wrap")) return;
       e.preventDefault();
-      fetch("/api/window/drag", { method: "POST" }).catch(() => {});
+      fetch("/api/window/drag", { method: "POST", headers: apiHeaders(false) }).catch(() => {});
     };
     $("winDrag")?.addEventListener("mousedown", startDrag);
     document.querySelectorAll(".hello").forEach((el) => el.addEventListener("mousedown", startDrag));
     $("winMin")?.addEventListener("click", () => {
-      fetch("/api/window/minimize", { method: "POST" }).catch(() => {});
+      fetch("/api/window/minimize", { method: "POST", headers: apiHeaders(false) }).catch(() => {});
     });
     $("winClose")?.addEventListener("click", () => {
-      fetch("/api/window/close", { method: "POST" }).catch(() => {});
+      fetch("/api/window/close", { method: "POST", headers: apiHeaders(false) }).catch(() => {});
     });
     document.querySelectorAll("#appFooterMeta a").forEach((a) => {
       a.addEventListener("click", (e) => {
         if (!state.tauriDesktop) return;
         e.preventDefault();
-        fetch("/api/open-url", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: a.href }),
-        }).catch(() => {});
+        openExternalUrl(a.href);
       });
     });
   }
@@ -1904,6 +2031,7 @@
   const isFile = location.protocol === "file:";
   if (!isFile) {
     poll();
+    setTimeout(() => checkAppUpdate(false), 4500);
     if (window.EventSource) {
       const es = new EventSource("/api/events");
       es.onmessage = (ev) => {

@@ -967,10 +967,10 @@ async def sync_cloud_workouts(scope: str = "month", log_fn=log.info) -> dict:
     src = root / "mi-fitness" / "src"
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))
-    from mi_fitness import MiHealthClient
+    from crypto_store import open_mi_client
 
     token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
-    client = MiHealthClient.from_token(token_path)
+    client = open_mi_client(token_path)
 
     now_local = dt.datetime.now(CN)
     now_ts = int(now_local.timestamp()) + 3600
@@ -1002,10 +1002,10 @@ async def sync_cloud_relatives(days: int = 7, log_fn=log.info) -> dict:
     src = root / "mi-fitness" / "src"
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))
-    from mi_fitness import MiHealthClient
+    from crypto_store import open_mi_client
 
     token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
-    client = MiHealthClient.from_token(token_path)
+    client = open_mi_client(token_path)
     rels = await client.get_relatives()
     if not rels:
         log_fn("当前小米账号下暂无亲友记录", "warn")
@@ -1190,10 +1190,10 @@ async def sync_cloud_today() -> dict:
     src = root / "mi-fitness" / "src"
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))
-    from mi_fitness import MiHealthClient
+    from crypto_store import open_mi_client
 
     token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
-    client = MiHealthClient.from_token(token_path)
+    client = open_mi_client(token_path)
 
     now_local = dt.datetime.now(CN)
     today_str = now_local.strftime("%Y-%m-%d")
@@ -1330,14 +1330,14 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
         sys.path.insert(0, str(src))
     result = {"sleep": 0, "daily": 0}
     try:
-        from mi_fitness import MiHealthClient
+        from crypto_store import open_mi_client
     except Exception as e:
-        log.warning("云端健康同步：无法导入 mi_fitness：%s", e)
+        log.warning("云端健康同步：无法导入 crypto_store：%s", e)
         return result
     import re as _re
     try:
         token_path = (STATE.parent / "token.json") if (STATE.parent / "token.json").exists() else (root / "token.json")
-        client = MiHealthClient.from_token(token_path)
+        client = open_mi_client(token_path)
     except Exception as e:
         log.warning("云端健康同步：登录态不可用：%s: %s", type(e).__name__, str(e)[:120])
         return result
@@ -1378,7 +1378,8 @@ async def sync_cloud_health(days: int = 30, sleep_days: int = 7, log_fn=log.info
         if mm:
             uids.append(int(mm.group(1)))
     try:
-        owner = json.loads((STATE / "owner_token.json").read_text(encoding="utf-8"))
+        from crypto_store import read_secret_json
+        owner = read_secret_json(STATE / "owner_token.json") or {}
         owner_uid = int(owner.get("user_id") or 0)
         if owner_uid and owner_uid in uids:
             uids = [owner_uid]

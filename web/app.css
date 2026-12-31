@@ -785,6 +785,16 @@ body[data-tab="home"] .duo-grid .card { margin-top: 0; }
 .le-text b { font-size: 13px; font-weight: 700; color: var(--ink); line-height: 1.2; }
 .le-text small { font-size: 11px; color: var(--muted); line-height: 1.25; }
 .le-arrow { width: 15px; height: 15px; color: var(--muted); flex-shrink: 0; }
+.upd-badge {
+  font-size: 11px; font-weight: 650; padding: 4px 10px; border-radius: 999px;
+  background: rgba(110, 84, 58, .08); color: var(--ink-2); white-space: nowrap; flex-shrink: 0;
+}
+.upd-badge.has-new { background: rgba(255, 107, 26, .16); color: var(--accent-deep); }
+.ver-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: #ff4d4f;
+  margin-left: -3px; box-shadow: 0 0 0 2px rgba(255, 77, 79, .22);
+}
+.ver-dot[hidden] { display: none; }
 
 /* ───────────── workouts view (monthly grid + expandable bar) ───────────── */
 .wo-sync-wrap { position: relative; z-index: 45; }
@@ -810,6 +820,38 @@ body[data-tab="home"] .duo-grid .card { margin-top: 0; }
 .wo-sync-opt:hover { background: #fff3e8; }
 .wo-sync-opt b { font-size: 12.5px; font-weight: 650; line-height: 1.2; }
 .wo-sync-opt small { font-size: 10px; color: var(--muted); line-height: 1.3; }
+
+.wo-filter-bar {
+  display: flex; align-items: center; gap: 6px;
+  overflow-x: auto; scrollbar-width: none;
+  margin: 0 0 10px; padding: 1px 0;
+}
+.wo-filter-bar::-webkit-scrollbar { display: none; }
+.wo-filter-bar[hidden] { display: none; }
+.wo-f-pill {
+  border: 1px solid rgba(90, 66, 40, .10);
+  background: rgba(255, 253, 251, .76);
+  color: var(--ink-2); padding: 4px 11px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.wo-f-pill:hover { border-color: rgba(255, 107, 26, .35); }
+.wo-f-pill.active { background: var(--accent-soft); border-color: rgba(255, 107, 26, .35); color: var(--accent-deep); }
+
+.wo-summary-bar {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px;
+  margin-bottom: 11px;
+}
+.wo-summary-bar[hidden] { display: none; }
+.wo-sum-item {
+  background: rgba(255, 253, 251, .78);
+  border: 1px solid rgba(90, 66, 40, .08);
+  border-radius: 14px; padding: 8px 9px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.wo-sum-item small { font-size: 10px; color: var(--muted); }
+.wo-sum-item b { font-family: var(--num); font-size: 14px; font-weight: 700; color: var(--ink); line-height: 1.15; }
+.wo-sum-item b em { font-style: normal; font-family: var(--font); font-size: 10px; font-weight: 500; color: var(--muted); margin-left: 1px; }
 
 .month-grid {
   display: grid;
