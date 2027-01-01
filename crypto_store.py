@@ -126,7 +126,6 @@ def read_secret_json(path: pathlib.Path | str, *, auto_migrate: bool = True) -> 
 def open_mi_client(token_path: pathlib.Path | str):
     """从加密（或旧明文）token.json 解密并构建 MiHealthClient，刷新写回时保持加密。"""
     from mi_fitness import MiHealthClient, XiaomiAuth
-    from mi_fitness.models.auth import AuthToken
 
     p = pathlib.Path(token_path)
     data = read_secret_json(p, auto_migrate=True)
@@ -134,7 +133,7 @@ def open_mi_client(token_path: pathlib.Path | str):
         raise FileNotFoundError(f"无效的 token 文件: {p}")
 
     auth = XiaomiAuth()
-    auth.token = AuthToken.model_validate(data)
+    auth.token = type(auth.token).model_validate(data)
     auth._token_path = p
 
     def _encrypted_save(dst: pathlib.Path | str) -> None:
